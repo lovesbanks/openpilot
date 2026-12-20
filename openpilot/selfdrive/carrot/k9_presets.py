@@ -1,0 +1,248 @@
+"""K9 전용: 진욱님이 정한 설정값을 업데이트 때 한 번만 넣어 준다.
+
+- PRESETS 의 번호가 기기에 저장된 K9PresetVersion 보다 크면 그 묶음을 적용하고 번호를 올린다.
+- 한 번 적용한 묶음은 다시 적용하지 않으므로, 그 뒤에 메뉴에서 직접 바꾼 값은 덮어쓰지 않는다.
+- 새 값을 업데이트로 보내려면 번호를 하나 올린 묶음을 아래에 추가한다(바꿀 항목만).
+- 이 브랜치에 없는 항목은 건너뛴다.
+- 진욱님이 차에서 직접 바꾼 값은 주행 로그(initData)에서 읽어 다음 묶음에 그대로 적어 둔다(덮어써서 되돌리지 않는다).
+"""
+PRESETS = [
+  # 1: 2026-12-17 설정 파일 v10(백업 대비 변경 8개) + 새 기능 "모두 2" + 저속 회전 최저 계산 속도
+  (1, {
+    "CustomSteerMax": 450,
+    "CustomSR": 140,
+    "AutoCurveSpeedFactor": 120,
+    "TFollowGap4": 130,
+    "SpeedTFFactor": 13,
+    "MyDrivingModeAuto": 0,
+    "MyDrivingMode": 3,
+    "VehicleNaviAtcHighwaySpeed": 80,
+    "K9NooMode": 2,
+    "K9EdgeAvoidMode": 2,
+    "K9StopObstacleMode": 2,
+    "K9CenterPassMode": 2,
+    "K9LowSpeedTurnMin": 10,
+    # 진욱님이 차에서 직접 바꾼 값(2026-12-17 21시 주행 로그에서 확인) — 재설치해도 유지되도록 기록
+    "AutoBlinkerControl": 1,
+    "ModelPathIndicator": True,
+    "K9AtcForkStartDist": 700,
+    "K9HighwayRampMin": 68,
+    "AutoTurnControlHighwaySpeed": 80,
+  }),
+  # 2: 2026-12-17 23시 진욱님 선택(주행 000001f8 우회전 분석 뒤): 좌·우회전 전 시속 15까지 감속, 700m 전부터 차로 옮기기
+  (2, {
+    "AutoTurnControlSpeedTurn": 15,
+    "K9AtcTurnStartDist": 700,
+  }),
+  # 3: 2026-12-17 23시 진욱님 선택(직접 페달 운전 43분 분석 뒤): 가속 세기 "중간", 컴포트 브레이크 2.0(선택은 1.9, 허용 최저가 2.0)
+  #    시속 0/10/40/60 가속 한도 1.8/1.5/1.15/0.95 → 1.3/1.1/0.9/0.75 (80km/h 이상은 그대로), 감속은 더 멀리서 부드럽게
+  (3, {
+    "CruiseMaxVals0": 130,
+    "CruiseMaxVals1": 110,
+    "CruiseMaxVals2": 90,
+    "CruiseMaxVals3": 75,
+    "ComfortBrake": 200,   # 진욱님 선택은 1.9였으나 원본이 2.0~3.0만 허용(코드에서 묶음) → 허용 최저값 2.0
+  }),
+  # 4: 2026-12-18 05:55 진욱님 지시("니가 바꿔"): 차가 차로 중앙보다 오른쪽으로 8~15cm 치우쳐 달려(우커브 47cm) 카메라 YAW 보정 -0.10도
+  (4, {
+    "CameraYawTrimDeg": -10,
+  }),
+  # 5: 2026-12-18 06:25 진욱님 지시("파고들면 SAD하고 SR 조정해 로그 쌓이면"), k9-1.0.0 전용.
+  #    새 모델이 좌·우커브 모두 안쪽으로 파고듦(우커브 +39cm, 좌커브 -25cm). 고정 조향 지연 0.30초가 학습값 0.15초보다 길어
+  #    모델이 더 먼 앞을 보고 일찍 꺾음 → 0.20초로 한 단계 낮춤. SR(140, 학습 14.1)은 이 결과를 본 뒤 조정.
+  (5, {
+    "SteerActuatorDelay": 20,
+  }),
+  # 6: 2026-12-18 07:05 진욱님 지시("커브 회전 시 좌우 붙는 것도 SAD·SR 조정해서 업데이트해, 다른 것도 포함해서"), k9-1.0.0 전용.
+  #    SR 140 → 133(5%): 같은 핸들각을 더 큰 회전으로 읽어 덜 꺾음 → 커브 안쪽 파고듦·교차로 과회전 함께 완화 목적.
+  #    고속도로 분기 앞 감속 80 → 70: 진출 차로가 분기 100~150m 전에야 열려(05:16·06:40 두 번 모두) 차로 옮길 시간이 부족.
+  (6, {
+    "CustomSR": 133,
+    "AutoTurnControlHighwaySpeed": 70,
+  }),
+  # 7: 2026-12-18 18:40 진욱님 지시("기록만 하지 말고 일단 설정에 갖다 넣어, 운행하면서 데이터 쌓아 나가게").
+  #    기록만 하던 기능을 적용 단계로: 진출 차로 열림 미리 인정(2), 기억한 나들목 앞 미리 감속(2),
+  #    내 운전 배우기 적용(2: 커브가 속도를 정한 통과 5개가 모인 반경대부터), 추월·회피 알림(2: 알림만, 차는 움직이지 않음).
+  (7, {
+    "K9ExitEarly": 2,
+    "K9ExitMemMode": 2,
+    "K9CurveLearnMode": 2,
+    "K9LeadAvoidMode": 2,
+  }),
+  # 8: 2026-12-18 18:10 진욱님 선택("되돌려"): 분기 진출을 옛 동작으로. 분기 안내가 시작되면 진출 차로가 열리기 전부터
+  #    차선변경을 미리 요청(원본 동작). 갓길이 넓은 곳에서 갓길 쪽으로 움직일 수 있으므로 분기 앞에서 핸들에 손을 두고 확인.
+  (8, {
+    "K9ExitEarly": 0,
+  }),
+  # 9: 2026-12-18 18:40 진욱님 지시("학습 이 정도면 안 돼? 항목에 반영해봐"): 지금까지 로그 429구간을 다시 돌려 찾은
+  #    '커브가 속도를 정한 통과' 10건을 내 운전 배우기 자료에 미리 넣는다(차에 이미 같은 칸 자료가 있으면 건드리지 않음).
+  #    반경대별 5건이 차면 적용되므로 100~150m대는 1건, 150~250m대는 2건만 더 모이면 반영된다.
+  (9, {
+    "K9CurveLearnSeed": {"b0-60": [2.3], "b60-100": [1.05, 2.93], "b100-150": [0.99, 1.17, 1.24, 1.7], "b150-250": [1.12, 1.07, 0.79]},
+  }),
+  # 10: 2026-12-18 21:30 진욱님 지시("아이디어 반영해"): 분기 앞 차로 안 미리 붙기(2), 지금까지 로그에서 찾은 나들목 2곳을
+  #     나들목 기억에 미리 넣음(차에 이미 있는 곳은 건드리지 않음). 늦은 자동 진입 막기(2초)는 기본값으로 켜짐.
+  (10, {
+    "K9ExitHugMode": 2,
+    "K9ExitMemSeed": [
+      {"lat": 35.414021, "lon": 126.656616, "hdg": 316.0, "side": "L", "dist": 244.0, "n": 1},
+      {"lat": 35.302544, "lon": 126.559864, "hdg": 207.0, "side": "R", "dist": 253.5, "n": 2},
+      {"lat": 34.987526, "lon": 127.512573, "hdg": 101.0, "side": "R", "dist": 99.0, "n": 2},
+      {"lat": 34.917641, "lon": 127.547791, "hdg": 211.0, "side": "R", "dist": 254.0, "n": 1},
+    ],
+  }),
+  # 11: 2026-12-18 21:45 진욱님 선택("409로 되돌려 올리기"). CustomSteerMax 450 → 409.
+  #     로그 429구간: 384·409로 달린 248구간은 조향 모터 일시 정지(steerTempUnavailable) 0회, 450 이후 180구간은 30회.
+  #     대부분 최대 힘(93% 이상)을 0.4초 넘게 낸 직후. 회전 중 1.3초마다 힘이 0으로 떨어졌다가 다시 쌓여
+  #     실제 낸 힘이 오히려 줄었음(000001f8-23 우회전: 목표 곡률의 절반).
+  (11, {
+    "CustomSteerMax": 409,
+  }),
+  # 12: 2026-12-18 21:50 진욱님 지시("깜빡이 안 넣어도 들어가라고"): 좌회전·왼쪽 분기 차로 옮기기 자동.
+  #     중앙선 방지 조건(왼쪽 점선 1초 + 레이더 마주 오는 차 없음)을 만족할 때만.
+  (12, {
+    "K9AtcLeftAuto": 1,
+  }),
+  # 13: 2026-12-19 진욱님 "일단 넣어보자" — ad2das 포크 차선 중앙 학습 보정 켜기(빠른 복귀는 기본 켜짐)
+  (13, {
+    "LaneCenterBlend": 1,
+  }),
+  # 14: 2026-12-19 진욱님 "고속도로 나들목·혼자 자동 추월·교차로 회전에 집중, 전부 다 해": 느린 앞차 자동 추월·복귀(모드 4)
+  (14, {
+    "K9LeadAvoidMode": 4,
+    "K9TurnSteerDeltaUp": 8,       # 교차로 회전 중에만 핸들 감는 속도 5 → 8(0→409 약 0.8초 → 0.5초)
+  }),
+  # 15: 2026-12-19 진욱님 "추월해서 차선변경하고 속도를 순간적으로 올려야" — 추월 중 가속 한도 1.2m/s²(평소 시속 80~110에서 약 0.7~0.8)
+  (15, {
+    "K9OvertakeAccel": 120,
+  }),
+  # 16: 2026-12-19 19:17 진욱님 "항목 수정해서 올려": 분기 진출을 '진출 차로가 열리면 바로 출발'(2)로.
+  #     옛 동작(0)은 재생 000001fc-39에서 분기 644m 전에 갓길 쪽으로 시작. 2는 진출 차로가 열린 97m에서 시작(진욱님 직접 92m)
+  (16, {
+    "K9ExitEarly": 2,
+  }),
+  # 17: 2026-12-20 진욱님 "둘 다" + "좌표 올려도 돼": NOO 차로 옮긴 곳 기억(K9NooMoveData)에 지난 로그(12-16~18)에서
+  #     분기 쪽으로 차로를 끝까지 옮긴 곳 7곳(모두 진욱님 손)을 미리 넣음. 차에 이미 있는 곳(같은 쪽 150m 안)은 건드리지 않음
+  (17, {
+    "K9NooMoveSeed": [
+      {"lat": 34.925003, "lon": 127.554115, "hdg": 36.2, "side": "R", "dist": 577.0, "n": 1},
+      {"lat": 35.413502, "lon": 126.657227, "hdg": 316.0, "side": "L", "dist": 323.0, "n": 1},
+      {"lat": 35.302486, "lon": 126.55983, "hdg": 207.6, "side": "R", "dist": 244.0, "n": 1},
+      {"lat": 37.407772, "lon": 127.110565, "hdg": 267.0, "side": "R", "dist": 1084.0, "n": 1},
+      {"lat": 34.983807, "lon": 127.518349, "hdg": 135.0, "side": "L", "dist": 187.0, "n": 1},
+      {"lat": 34.917431, "lon": 127.54763, "hdg": 211.0, "side": "R", "dist": 227.0, "n": 1},
+      {"lat": 34.800964, "lon": 127.644402, "hdg": 102.1, "side": "R", "dist": 405.0, "n": 1},
+    ],
+  }),
+  # 18: 2026-12-20 진욱님 "시내에서는 무조건 실선이라도 넘어가, 거리 상관없이. 버스차로는 나중에 로그 나오면 다시 설정"
+  # 18: 2026-12-20 진욱님 지시("시내에서는 실선이라도 넘어가", "티맵 차선 정보와 연동"): 시내 경로 차로 옮기기 실선 넘기.
+  (18, {
+    "K9CitySolidCross": 1,
+  }),
+  # 19: 2026-12-20 진욱님 선택("지금 켜서 올려"): 직진 경로인데 회전 전용 차로에 있으면 티맵 차로 안내로 미리 빠져나오기.
+  (19, {
+    "K9CityLanePrep": 1,
+  }),
+  # 20: 2026-12-21 진욱님 선택("켜서 올림"): NOO 티맵 차로 그림 사용 + 버스전용차로(추정)로 추월 안 함.
+  (20, {
+    "K9NooNavi": 1,
+    "K9OvertakeBusBlock": 1,
+  }),
+  # 21: 2026-12-21 진욱님 선택("켜서 올림"): 시내 교차로 앞 가속 안 하기 + 비 오는 날 모드.
+  (21, {
+    "K9SignalPrep": 1,
+    "K9RainMode": 1,
+  }),
+]
+
+
+def _seed_exit_mem(params, seed, key="K9ExitMemData", cap=30) -> bool:
+  """나들목 기억(또는 차로 옮긴 곳 기억)에 로그에서 찾은 곳을 합친다. 같은 쪽·150m 안에 이미 저장된 곳이 있으면 넣지 않는다."""
+  import json
+  from openpilot.selfdrive.carrot.k9_exit_memory import _dist_m
+  raw = params.get(key)
+  raw = raw.decode() if isinstance(raw, bytes) else (raw or "")
+  try:
+    data = json.loads(raw) if raw else []
+  except Exception:
+    data = []
+  if not isinstance(data, list):
+    data = []
+  added = False
+  for e in seed:
+    near = any(x.get("side") == e["side"] and _dist_m(float(x["lat"]), float(x["lon"]), e["lat"], e["lon"]) < 150.0 for x in data)
+    if not near and len(data) < cap:
+      data.append(dict(e))
+      added = True
+  if added:
+    params.put(key, json.dumps(data, separators=(",", ":")))
+  return added
+
+
+def _seed_curve_learn(params, seed) -> bool:
+  """내 운전 배우기 자료에 로그에서 찾은 값을 합친다. 차에 이미 있는 칸은 그대로 둔다."""
+  import json
+  raw = params.get("K9CurveLearnData")
+  raw = raw.decode() if isinstance(raw, bytes) else (raw or "")
+  try:
+    data = json.loads(raw) if raw else {}
+  except Exception:
+    data = {}
+  if not isinstance(data, dict):
+    data = {}
+  added = False
+  for key, values in seed.items():
+    if not data.get(key):
+      data[key] = list(values)
+      added = True
+  if added:
+    params.put("K9CurveLearnData", json.dumps(data, separators=(",", ":")))
+  return added
+
+
+def apply_k9_presets(params) -> list:
+  """적용한 (항목, 이전 값, 새 값) 목록을 돌려준다. 실패해도 부팅을 막지 않는다."""
+  changed = []
+  try:
+    current = params.get_int("K9PresetVersion")
+  except Exception:
+    return changed
+  latest = current
+  for version, values in PRESETS:
+    if version <= current:
+      continue
+    for key, value in values.items():
+      try:
+        if key == "K9ExitMemSeed":
+          if params.check_key("K9ExitMemData") and _seed_exit_mem(params, value):
+            changed.append((key, "", "seeded"))
+          continue
+        if key == "K9NooMoveSeed":
+          if params.check_key("K9NooMoveData") and _seed_exit_mem(params, value, "K9NooMoveData", 40):
+            changed.append((key, "", "seeded"))
+          continue
+        if key == "K9CurveLearnSeed":
+          if params.check_key("K9CurveLearnData") and _seed_curve_learn(params, value):
+            changed.append((key, "", "seeded"))
+          continue
+        if not params.check_key(key):
+          continue
+        if isinstance(value, bool):
+          old = params.get_bool(key)
+          if old != value:
+            params.put_bool(key, value)
+            changed.append((key, old, value))
+          continue
+        old = params.get_int(key)
+        if old != value:
+          params.put_int(key, int(value))
+          changed.append((key, old, value))
+      except Exception:
+        continue
+    latest = max(latest, version)
+  if latest != current:
+    try:
+      params.put_int("K9PresetVersion", latest)
+    except Exception:
+      pass
+  return changed
