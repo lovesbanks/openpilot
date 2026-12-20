@@ -121,14 +121,41 @@ PRESETS = [
   (16, {
     "K9ExitEarly": 2,
   }),
+  # 17: 2026-12-20 진욱님 "둘 다" + "좌표 올려도 돼": NOO 차로 옮긴 곳 기억(K9NooMoveData)에 지난 로그(12-16~18)에서
+  #     분기 쪽으로 차로를 끝까지 옮긴 곳 7곳(모두 진욱님 손)을 미리 넣음. 차에 이미 있는 곳(같은 쪽 150m 안)은 건드리지 않음
+  (17, {
+    "K9NooMoveSeed": [
+      {"lat": 34.925003, "lon": 127.554115, "hdg": 36.2, "side": "R", "dist": 577.0, "n": 1},
+      {"lat": 35.413502, "lon": 126.657227, "hdg": 316.0, "side": "L", "dist": 323.0, "n": 1},
+      {"lat": 35.302486, "lon": 126.55983, "hdg": 207.6, "side": "R", "dist": 244.0, "n": 1},
+      {"lat": 37.407772, "lon": 127.110565, "hdg": 267.0, "side": "R", "dist": 1084.0, "n": 1},
+      {"lat": 34.983807, "lon": 127.518349, "hdg": 135.0, "side": "L", "dist": 187.0, "n": 1},
+      {"lat": 34.917431, "lon": 127.54763, "hdg": 211.0, "side": "R", "dist": 227.0, "n": 1},
+      {"lat": 34.800964, "lon": 127.644402, "hdg": 102.1, "side": "R", "dist": 405.0, "n": 1},
+    ],
+  }),
+  # 18: 2026-12-20 진욱님 "시내에서는 무조건 실선이라도 넘어가, 거리 상관없이. 버스차로는 나중에 로그 나오면 다시 설정"
+  # 18: 2026-12-20 진욱님 지시("시내에서는 실선이라도 넘어가", "티맵 차선 정보와 연동"): 시내 경로 차로 옮기기 실선 넘기.
+  (18, {
+    "K9CitySolidCross": 1,
+  }),
+  # 19: 2026-12-20 진욱님 선택("지금 켜서 올려"): 직진 경로인데 회전 전용 차로에 있으면 티맵 차로 안내로 미리 빠져나오기.
+  (19, {
+    "K9CityLanePrep": 1,
+  }),
+  # 20: 2026-12-21 진욱님 선택("켜서 올림"): NOO 티맵 차로 그림 사용 + 버스전용차로(추정)로 추월 안 함.
+  (20, {
+    "K9NooNavi": 1,
+    "K9OvertakeBusBlock": 1,
+  }),
 ]
 
 
-def _seed_exit_mem(params, seed) -> bool:
-  """나들목 기억에 로그에서 찾은 곳을 합친다. 같은 쪽·150m 안에 이미 저장된 곳이 있으면 넣지 않는다."""
+def _seed_exit_mem(params, seed, key="K9ExitMemData", cap=30) -> bool:
+  """나들목 기억(또는 차로 옮긴 곳 기억)에 로그에서 찾은 곳을 합친다. 같은 쪽·150m 안에 이미 저장된 곳이 있으면 넣지 않는다."""
   import json
   from openpilot.selfdrive.carrot.k9_exit_memory import _dist_m
-  raw = params.get("K9ExitMemData")
+  raw = params.get(key)
   raw = raw.decode() if isinstance(raw, bytes) else (raw or "")
   try:
     data = json.loads(raw) if raw else []
@@ -139,11 +166,11 @@ def _seed_exit_mem(params, seed) -> bool:
   added = False
   for e in seed:
     near = any(x.get("side") == e["side"] and _dist_m(float(x["lat"]), float(x["lon"]), e["lat"], e["lon"]) < 150.0 for x in data)
-    if not near and len(data) < 30:
+    if not near and len(data) < cap:
       data.append(dict(e))
       added = True
   if added:
-    params.put("K9ExitMemData", json.dumps(data, separators=(",", ":")))
+    params.put(key, json.dumps(data, separators=(",", ":")))
   return added
 
 
@@ -183,6 +210,10 @@ def apply_k9_presets(params) -> list:
       try:
         if key == "K9ExitMemSeed":
           if params.check_key("K9ExitMemData") and _seed_exit_mem(params, value):
+            changed.append((key, "", "seeded"))
+          continue
+        if key == "K9NooMoveSeed":
+          if params.check_key("K9NooMoveData") and _seed_exit_mem(params, value, "K9NooMoveData", 40):
             changed.append((key, "", "seeded"))
           continue
         if key == "K9CurveLearnSeed":

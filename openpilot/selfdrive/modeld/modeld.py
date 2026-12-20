@@ -416,7 +416,7 @@ def main(demo=False):
   parallax_enabled = parallax.prepare(cloudlog)
   extra_services = ["controlsState"] if parallax_enabled else []
   sm = SubMaster(["deviceState", "carState", "roadCameraState", "liveCalibration", "driverMonitoringState", "carControl",
-                  "selfdriveState", "livePose", "liveDelay", "carrotMan", "radarState", "navInstructionCarrot", "navRoute", "liveTracks", *extra_services])  # K9: liveTracks(마주 오는 차 확인)
+                  "selfdriveState", "livePose", "liveDelay", "carrotMan", "radarState", "navInstructionCarrot", "navRoute", "liveTracks", "carrotNavi", *extra_services])  # K9: liveTracks(마주 오는 차 확인)
 
   publish_state = PublishState()
   params = Params()
@@ -651,6 +651,10 @@ def main(demo=False):
         DH.k9_live_tracks = sm['liveTracks'] if (sm.alive['liveTracks'] and 0 <= indicator_now - sm.recv_time['liveTracks'] < .35) else None
       except Exception:
         DH.k9_live_tracks = None
+      try:  # K9: 시내 실선 넘기용 티맵 차로 안내(최근 3초 안 것만)
+        DH.k9_navi_lane = sm['carrotNavi'].laneCurrent if (sm.alive['carrotNavi'] and 0 <= indicator_now - sm.recv_time['carrotNavi'] < 3.0) else None
+      except Exception:
+        DH.k9_navi_lane = None
       DH.update(sm['carState'], modelv2_send.modelV2, sm['carControl'].latActive, lane_change_prob, sm['carrotMan'], sm['radarState'],
                 indicator_valid=indicator_valid, indicator_curvature=sm['carControl'].actuators.curvature,
                 indicator_yaw_rate=indicator_yaw_rate,

@@ -36,7 +36,7 @@ def test_preset_keys_exist_in_params_keys():
   root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))))
   txt = open(os.path.join(root, 'openpilot/common/params_keys.h')).read()
   assert '{"K9PresetVersion",' in txt
-  missing = [k for _, v in kp.PRESETS for k in v if k not in ("K9CurveLearnSeed", "K9ExitMemSeed") and f'{{"{k}",' not in txt]
+  missing = [k for _, v in kp.PRESETS for k in v if k not in ("K9CurveLearnSeed", "K9ExitMemSeed", "K9NooMoveSeed") and f'{{"{k}",' not in txt]
   assert missing in ([], ["K9LowSpeedTurnMin"])             # k9(기존 모델) 브랜치에는 저속 회전 항목이 없음
 
 
@@ -97,4 +97,18 @@ def test_bundle_10_seeds_exit_memory_and_keeps_car_entries():
   data = json.loads(p.s["K9ExitMemData"])
   assert ("K9ExitHugMode", 1, 2) in changed and ("K9ExitMemSeed", "", "seeded") in changed
   assert len(data) == 4 and data[0]["dist"] == 100.0                           # 차에 있던 곳은 그대로, 새 3곳만 추가
+  assert kp.apply_k9_presets(p) == []
+
+
+def test_bundle_17_seeds_noo_moves_and_keeps_car_entries():
+  import json
+  from openpilot.selfdrive.carrot.k9_noo_moves import NooMoves
+  car = json.dumps([{"lat": 34.925003, "lon": 127.554115, "hdg": 36.2, "side": "R", "dist": 500.0, "n": 3}])
+  p = FakeParams({"K9PresetVersion": 16, "K9NooMoveData": car})
+  changed = kp.apply_k9_presets(p)
+  data = json.loads(p.s["K9NooMoveData"])
+  assert ("K9NooMoveSeed", "", "seeded") in changed and p.s["K9PresetVersion"] == kp.PRESETS[-1][0]
+  assert data[0]["dist"] == 500.0 and data[0]["n"] == 3 and len(data) == 7   # 차에 있던 곳은 그대로(같은 곳 씨앗은 빠짐)
+  m = NooMoves(p.s["K9NooMoveData"])
+  assert m.here(34.800964, 127.644402, 102.0, 'R', 450.0) > 0                  # 000001fc-64 진출(진욱님 404m)
   assert kp.apply_k9_presets(p) == []
