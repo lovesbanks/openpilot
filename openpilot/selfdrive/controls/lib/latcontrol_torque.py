@@ -2,6 +2,7 @@ from collections import deque
 
 import math
 import numpy as np
+from openpilot.common.realtime import DT_CTRL
 
 from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -66,6 +67,19 @@ def get_lookahead_value(future_vals, current_val):
 def roll_pitch_adjust(roll, pitch):
   return roll * math.cos(pitch)
 
+# K9(12-21, 진욱님 선택 "시동 직후 쏠림 줄이기"): 적분 보정값 미리 넣기.
+# 로그: 차가 읽는 도로 기울기(롤)가 늘 약 0.044라 미리 넣는 힘이 한쪽으로 약 -0.17 들어가고 적분이 +0.17로 지움.
+# 적분은 시동 때 0에서 시작하고 시속 18 아래에선 멈춰 있어, 시동 뒤 10~30초 한쪽으로 쏠림(첫 1분 운전자 힘 -19·-24, 평소 +5 안팎).
+# → 고속 직선에서 배운 적분 평균을 저장했다가 시동 때 넣음. 최대 ±0.25로 자름.
+K9_IBIAS_KEY = "K9LatIBias"
+K9_IBIAS_MAX = 0.25
+K9_IBIAS_TAU_S = 60.0       # 평균을 천천히(1분) 따라감
+K9_IBIAS_SAVE_S = 300.0     # 5분마다 저장
+K9_IBIAS_MIN_V = 60 / 3.6
+K9_IBIAS_MAX_LAT = 0.3      # 직선(목표 옆가속 0.3 미만)에서만 배움
+K9_IBIAS_PRELOAD = 0.7      # 교차검증: 틀린 값이 저속에서 오래 남지 않게 미리 넣을 때 0.7배만
+
+
 class LatControlTorque(LatControl):
   def __init__(self, CP, CI):
     super().__init__(CP, CI)
@@ -84,6 +98,18 @@ class LatControlTorque(LatControl):
     self.latAccelFactor_default = self.torque_params.latAccelFactor
     self.latAccelOffset_default = self.torque_params.latAccelOffset
     self.friction_default = self.torque_params.friction
+    # K9 적분 보정값 미리 넣기(K9LatIWarm)
+    self.k9_ibias = None
+    self.k9_ibias_t = 0.0
+    self.k9_ibias_learn_t = 0.0
+    try:
+      if self.params.get_int("K9LatIWarm") > 0:
+        b = float(self.params.get(K9_IBIAS_KEY) or 0.0)
+        if math.isfinite(b):
+          self.k9_ibias = float(np.clip(b, -K9_IBIAS_MAX, K9_IBIAS_MAX))
+          self.pid.i = self.k9_ibias * K9_IBIAS_PRELOAD
+    except Exception:
+      self.k9_ibias = None
 
     # Twilsonco's Lateral Neural Network Feedforward
     self.use_nnff = CI.use_nnff
@@ -299,6 +325,7 @@ class LatControlTorque(LatControl):
                                       speed=CS.vEgo,
                                       freeze_integrator=freeze_integrator)
 
+      self._k9_ibias_learn(CS, desired_lateral_accel, freeze_integrator)
       pid_log.active = True
       pid_log.p = float(self.pid.p)
       pid_log.i = float(self.pid.i)
@@ -313,3 +340,23 @@ class LatControlTorque(LatControl):
 
     # TODO left is positive in this convention
     return -output_torque,angle_steers_des, pid_log
+
+  def _k9_ibias_learn(self, CS, desired_lateral_accel, freeze_integrator):
+    """고속 직선(시속 60 이상, 목표 옆가속 0.3 미만, 운전자 힘 없음)에서 적분값 평균을 배워 5분마다 저장."""
+    try:
+      if freeze_integrator or CS.vEgo < K9_IBIAS_MIN_V or abs(desired_lateral_accel) > K9_IBIAS_MAX_LAT:
+        return
+      dt = DT_CTRL
+      i = float(np.clip(self.pid.i, -K9_IBIAS_MAX, K9_IBIAS_MAX))
+      self.k9_ibias_learn_t += dt
+      if self.k9_ibias is None:
+        self.k9_ibias = i
+      else:
+        self.k9_ibias += (i - self.k9_ibias) * dt / K9_IBIAS_TAU_S
+      self.k9_ibias_t += dt
+      if self.k9_ibias_t >= K9_IBIAS_SAVE_S and self.k9_ibias_learn_t >= 60.0:
+        self.k9_ibias_t = 0.0
+        if self.params.get_int("K9LatIWarm") > 0:
+          self.params.put_nonblocking(K9_IBIAS_KEY, f"{self.k9_ibias:.4f}")
+    except Exception:
+      pass

@@ -1,4 +1,4 @@
-from openpilot.selfdrive.carrot.k9_noo import NooObserver
+from openpilot.selfdrive.carrot.k9_noo import NooObserver, exit_keep_block
 
 
 def run(o, n=1, **kw):
@@ -28,6 +28,38 @@ def test_k9_noo_observer():
   assert run(o, hand=True).endswith(":HAND")
   assert run(o, earlier_exit=True).endswith(":EXIT")
   assert run(o, atc_type="fork left").startswith("K9NOO:L:")
-  for kw in (dict(highway=False), dict(dist=2500.0), dict(dist=0.0), dict(atc_type="turn left"), dict(atc_type="fork right canceled"),
+  for kw in (dict(highway=False), dict(dist=5500.0), dict(dist=0.0), dict(atc_type="turn left"), dict(atc_type="fork right canceled"),
              dict(lateral_active=False), dict(is_last_lane=True), dict(atc_type="none")):
     assert run(o, **kw) == ""
+
+
+def test_k9_noo_5km_start():
+  o = NooObserver()
+  assert run(o, dist=4800.0) == "K9NOO:R:4800:FAR"    # K9(12-21): 5km 안부터 판단, 2km 밖은 너머 차로 증거 필요
+  assert run(o, dist=4800.0, beyond=True) == "K9NOO:R:4800:OK"
+  assert run(o, dist=4700.0) == "K9NOO:R:4700:OK"     # 증거는 8초 기억
+  o.beyond_t = 0.0
+  assert run(o, dist=1900.0) == "K9NOO:R:1900:OK"     # 2km 안은 증거 없어도 됨
+  assert run(o, dist=5001.0) == ""
+
+
+def test_k9_noo_hand_toward_starts_now():
+  o = NooObserver()
+  assert run(o, hand_toward=True, dist=3000.0).endswith(":FAR:H") and not o.start   # 2km 밖 증거 없으면 손 힘도 안 됨
+  assert run(o, 3, hand_toward=True).endswith(":OK:H") and not o.start   # 안전 조건 0.3초 확인
+  r = [run(o, hand_toward=True) for _ in range(4)]
+  assert any(x.endswith(":START:H") for x in r) and len(r) < 20   # 분기 쪽으로 미는 힘: 2초 예고 없이 바로
+  o.cool_t = 0.0
+  assert run(o, hand_toward=True, bsd=True).endswith(":BSD:H") and not o.start   # 안전 확인은 그대로
+  assert run(o, hand_toward=True, line_raw=1).endswith(":SOLID:H") and not o.start
+  assert run(o, hand=True).endswith(":HAND") and not o.start                     # 반대쪽 힘은 멈춤
+
+
+def test_k9_exit_keep_block():
+  assert exit_keep_block("fork right prepare", 3000, True, True)        # 오른쪽 출구 끝 차로: 왼쪽 추월 막음
+  assert not exit_keep_block("fork right prepare", 3000, True, False)   # 같은 쪽은 상관없음
+  assert not exit_keep_block("fork right prepare", 3000, False, True)   # 아직 출구 차로 아님
+  assert not exit_keep_block("fork right prepare", 6000, True, True)    # 5km 밖
+  assert not exit_keep_block("fork right canceled", 3000, True, True)
+  assert not exit_keep_block("turn left", 300, True, False)
+  assert exit_keep_block("fork left", 1000, True, False)

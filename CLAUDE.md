@@ -33,6 +33,7 @@
 3. 강제 푸시(force push)·rebase 금지. 기록을 보존한다.
 4. 바꾼 뒤: 관련 시험 실행 → `K9_CHANGES.md`에 날짜·무엇·왜·근거(로그 구간 이름, 수치)·확인한 것/못 한 것을 한 단락으로 추가 → 커밋 → 푸시.
 5. **올리기 전 반드시 `bash tools/k9/check.sh`** — 문법·이름 오류(ruff)·설정 JSON·K9 시험을 한 번에 검사하고, "통과"가 나와야 푸시한다. 처음 한 번 `pip install ruff pytest`. 시험을 못 돌린 환경이면 못 돌렸다고 적는다. 푸시를 막는 자동 검사로 쓰려면 `printf "#!/bin/sh\nbash tools/k9/check.sh\n" > .git/hooks/pre-push && chmod +x .git/hooks/pre-push`.
+6. **항상 교차검증(진욱님 2026-12-21)** — K9 개발·수정을 하면 대화 내용을 모르는 별도 AI(서브에이전트 등)에게 코드·설정 연결·안전 문제를 다시 보게 하고, 찾은 문제와 고친 것을 보고한다. 교차검증을 못 했으면 못 했다고 적는다.
 
 ## 4. 설정값을 차에 넣는 방법 (JSON 없이)
 - `openpilot/selfdrive/carrot/k9_presets.py`의 `PRESETS`에 다음 번호 묶음을 추가한다. 차가 부팅할 때 `K9PresetVersion`보다 큰 묶음만 한 번씩 적용하고, 그 뒤 진욱님이 메뉴에서 바꾼 값은 덮어쓰지 않는다.

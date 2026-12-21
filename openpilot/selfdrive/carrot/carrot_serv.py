@@ -1675,9 +1675,11 @@ class CarrotServ:
     20초가 지나거나 교차로가 200m 밖이 되면 풂."""
     try:
       lim = int(getattr(self, "nRoadLimitSpeed", 0) or 0)
-      if getattr(self, "k9SignalPrep", 0) <= 0 or controlled_access or lim > 70 or v_kph < 20:
+      if getattr(self, "k9SignalPrep", 0) <= 0 or controlled_access or lim > 70:
         self._k9_sig_hold = None
         return 250
+      if v_kph < 20:
+        return 250   # 교차검증(12-21): 서 있을 때 지우지 않음 → 신호 대기 뒤 출발해도 같은 교차로면 20초 시간 그대로(다시 안 걸림)
       ds = []
       if self.xTurnInfo in (1, 2) and self.xDistToTurn > 0:
         ds.append(float(self.xDistToTurn))

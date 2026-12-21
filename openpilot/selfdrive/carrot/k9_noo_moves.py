@@ -13,7 +13,7 @@ SAME_M = 150.0          # 이 거리 안이면 같은 곳으로 보고 평균
 NEAR_M = 250.0          # 저장 지점에서 이 거리 안이면 '그곳'
 HEADING_TOL = 30.0      # 진행 방향 차이 허용(도)
 DIST_SLACK = 250.0      # 남은 거리가 저장값보다 이만큼 멀어도 인정(조금 일찍 시작 허용)
-MIN_DIST, MAX_DIST = 150.0, 2000.0
+MIN_DIST, MAX_DIST = 150.0, 5000.0   # K9(12-21): NOO 5km에 맞춤(진욱님은 4.4~5.6km 전에 옮김)
 
 
 def _dist_m(lat1, lon1, lat2, lon2):

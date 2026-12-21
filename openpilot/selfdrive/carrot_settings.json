@@ -1179,6 +1179,7 @@
       "unit": 1
     },
     {"group": "조향토크", "name": "K9TurnSteerDeltaUp", "title": "K9 교차로 회전 핸들 감는 속도(0)", "descr": "0: 끔(평소 속도 그대로)\n교차로 좌·우회전 중(시속 30 아래)에만 핸들 힘을 올리는 속도. 클수록 빨리 감김. 판다 안전 한도 10을 넘지 않음. 최대 힘(CustomSteerMax)은 그대로", "related": ["CustomSteerDeltaUp"], "egroup": "LAT_TQ", "etitle": "K9 turn steer rate up(0)", "edescr": "Steer rate-up only during intersection turns below 30 km/h; capped at panda limit 10.", "cgroup": "转向", "ctitle": "K9 turn steer rate up(0)", "cdescr": "0 off", "min": 0, "max": 10, "default": 0, "unit": 1},
+    {"group": "조향토크", "name": "K9LatIWarm", "title": "K9 시동 직후 쏠림 줄이기(0)", "descr": "0: 끔(원래대로)\n1: 고속 직선에서 배운 조향 적분 보정값(K9LatIBias, 최대 ±0.25)을 저장했다가 시동 때 미리 넣음. 시동 뒤 10~30초 한쪽으로 쏠리는 것을 줄임. 시속 60 이상 직선에서 1분 평균으로 배우고 5분마다 저장", "egroup": "LAT_TQ", "etitle": "K9 integrator warm start(0)", "edescr": "Preload the steering integrator learned on fast straights at start, clipped to ±0.25.", "cgroup": "转向", "ctitle": "K9 integrator warm start(0)", "cdescr": "0 off", "min": 0, "max": 1, "default": 0, "unit": 1},
     {
       "group": "조향토크",
       "name": "CustomSteerDeltaDownLC",
@@ -5665,10 +5666,10 @@
       "group": "조향일반",
       "name": "K9NooMode",
       "title": "K9 NOO 미리 차로 옮기기(2)",
-      "descr": "0:끔\n1:기록만(차는 움직이지 않음)\n2:적용. 고속도로에서 분기·진출 2km 전부터 경로 쪽으로 한 차로씩 미리 옮깁니다(왼쪽 포함). 조건(점선, 옆 차로 보임, 후측방 경고 없음, 옆·앞 차 없음, 핸들 힘 없음)이 1초 이어지면 화면에 예고하고 2초 뒤 시작. 핸들을 잡으면 취소. K9는 뒤에서 빠르게 오는 차를 후측방 경고로만 알 수 있으니 예고가 뜨면 반드시 뒤를 확인하기. 깜빡이는 자동으로 켜지지 않음.",
+      "descr": "0:끔\n1:기록만(차는 움직이지 않음)\n2:적용. 고속도로에서 분기·진출 5km 전부터(2km 밖은 제한속도 80 이상 도로에서, 옮겨 갈 차로 너머에 차로가 하나 더 보일 때만: 중간 나들목 출구 차로로 빠지지 않게) 경로 쪽으로 한 차로씩 미리 옮깁니다(왼쪽 포함). 조건(점선, 옆 차로 보임, 후측방 경고 없음, 옆·앞 차 없음)이 1초 이어지면 화면에 예고하고 2초 뒤 시작. 직선에서 분기 쪽으로 핸들을 1초 밀면 2초 예고 없이 바로 시작(화면 알림·안전 확인은 그대로, 다음 차로는 손을 뗐다가 다시 밀어야 함), 반대쪽으로 힘을 주거나 깜빡이를 켜면 멈춤. 출구 쪽 끝 차로에 들어가면 분기까지 반대쪽으로 느린 앞차 추월을 하지 않음. K9는 뒤에서 빠르게 오는 차를 후측방 경고로만 알 수 있으니 예고가 뜨면 반드시 뒤를 확인하기. 깜빡이는 자동으로 켜지지 않음.",
       "egroup": "LAT",
       "etitle": "K9 NOO pre-lane move(2)",
-      "edescr": "0: off, 1: log when a pre-lane move toward the route side would be admissible within 2 km of a freeway fork (no steering); 2: announce for 2 s then request the lane change, driver must check the rear",
+      "edescr": "0: off, 1: log when a pre-lane move toward the route side would be admissible within 5 km of a freeway fork (beyond 2 km only on roads limited 80 km/h or more and only when another lane is seen beyond the target lane) (no steering); 2: announce for 2 s then request the lane change (pushing the wheel toward the fork for 1 s starts it at once, with an alert), driver must check the rear",
       "cgroup": "转向",
       "ctitle": "K9 NOO 提前变道(2)",
       "cdescr": "0: 关, 1: 仅记录, 2: 提示2秒后变道",

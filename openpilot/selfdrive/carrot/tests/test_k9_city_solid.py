@@ -98,13 +98,16 @@ def test_navi_recommended_side():
 
 def test_navi_overrides_left_evidence_and_blocks():
   o = fake()
-  o.k9_navi_lane = _lane(3, [8, 8, 16], [8, 8, 0], [0, 0, 2])
-  assert call(o, left=True)          # 옆차·기억 없어도 티맵이 왼쪽을 경로 차로로 안내하면 넘어감
+  o.k9_navi_trusted = _lane(3, [8, 8, 16], [8, 8, 0], [0, 0, 2])
+  assert not call(o, left=True)      # 교차검증(12-21): 티맵 안내만으로는 왼쪽(중앙선 가능) 안 넘음
+  o._k9_city_left_traffic_t = 6.0
+  assert call(o, left=True)          # 같은 방향 옆 차를 봤으면 넘음
+  o._k9_city_left_traffic_t = 0.0
   assert not call(o, left=False)     # 오른쪽은 경로 차로 아님
-  o.k9_navi_lane = _lane(2, [8, 8, 8], [8, 8, 8], [0x40, 0, 0])
+  o.k9_navi_trusted = _lane(2, [8, 8, 8], [8, 8, 8], [0x40, 0, 0])
   assert not call(o, left=True)      # 버스차로 표시면 안 넘음
   o.k9_live_tracks = N(points=[lead(60, 3.0, -40)])
-  o.k9_navi_lane = _lane(3, [8, 8, 16], [8, 8, 0], [0, 0, 2])
+  o.k9_navi_trusted = _lane(3, [8, 8, 16], [8, 8, 0], [0, 0, 2])
   assert not call(o, left=True)      # 마주 오는 차 있으면 티맵 안내가 있어도 안 넘음
 
 
@@ -122,7 +125,7 @@ def test_prep_side_from_lane_guidance():
 
 def _prep_obj(lane, dist=300):
   lane.distanceM = dist
-  return N(k9CityLanePrep=1, k9AtcTurnStartDist=700, k9_navi_lane=lane, atc_done_type="",
+  return N(k9CityLanePrep=1, k9AtcTurnStartDist=700, k9_navi_trusted=lane, atc_done_type="",
            _k9_prep_side=None, _k9_prep_t=0.0, _k9_prep_done_lane=None,
            _k9_prep_reset=lambda: "")
 
@@ -162,3 +165,52 @@ def test_prep_repeats_after_lane_number_changes():
   lane.currentLane = 2                   # 티맵 차로 번호가 바뀜(아직 경로 차로 아님)
   _prep(o)
   assert o.atc_done_type == ""           # 다시 옮기기 허용
+
+
+def test_crosscheck_fixes_12_21():
+  # 자동차전용도로·분기는 제외
+  import openpilot.selfdrive.controls.lib.desire_helper as dh
+  o = fake()
+  assert call(o)
+  o.atc_type = "fork right"
+  assert not call(o)
+  o.atc_type = "atc right"
+  saved = dh.DesireHelper._controlled_access_road
+  dh.DesireHelper._controlled_access_road = staticmethod(lambda cs: True)
+  try:
+    assert not call(o)
+  finally:
+    dh.DesireHelper._controlled_access_road = staticmethod(saved)
+  # 오른쪽: 도로 가장자리 폭만 있으면 안 넘음, 티맵이 경로 차로라 하면 넘음
+  edge_only = N(lane_available=False, edge_available=True, side_object_detected=False, bsd_hold_counter=0)
+  assert not call(fake(), side=edge_only)
+  o = fake(); o.k9_navi_trusted = _lane(2, [8, 8, 8], [0, 0, 8], [0, 0, 0])
+  assert call(o, side=edge_only)
+
+
+# --- 교차검증(12-21): 티맵 차로 번호는 카메라와 맞을 때만 ---
+def _side(last):
+  # last=True: 옆 차선 없고 도로 끝 가까움(맨 끝 차로)
+  return N(lane_exist_count=N(counter=-5 if last else 30), lane_change_available_geom=not last, dist_to_edge=1.0 if last else 6.0)
+
+
+def _trust(lane, last_l, last_r, frames):
+  o = N(k9_navi_lane=lane, left=_side(last_l), right=_side(last_r), _k9_navi_ok_t=0.0)
+  r = None
+  for _ in range(frames):
+    r = DesireHelper._k9_navi_trust(o)
+  return r
+
+
+def test_navi_trust_needs_camera_agreement():
+  n = int(1.2 / DT_MDL)
+  ln = _lane(1, [8, 8, 8], [8, 8, 8], [0, 0, 0])
+  assert _trust(ln, last_l=False, last_r=True, frames=n) is None     # 티맵 1차로인데 카메라는 맨 오른쪽 → 안 씀
+  assert _trust(ln, last_l=True, last_r=False, frames=n) is ln       # 둘 다 맨 왼쪽 → 씀
+  mid = _lane(2, [8, 8, 8], [8, 8, 8], [0, 0, 0])
+  assert _trust(mid, last_l=False, last_r=False, frames=n) is None   # 가운데 차로 번호는 확인할 수 없어 안 씀
+  last = _lane(3, [8, 8, 8], [8, 8, 8], [0, 0, 0])
+  assert _trust(last, last_l=False, last_r=True, frames=n) is last   # 맨 오른쪽 둘 다 맞음
+  assert _trust(mid, last_l=False, last_r=True, frames=n) is None    # 카메라 맨 끝인데 티맵 가운데 → 안 씀
+  assert _trust(mid, last_l=False, last_r=False, frames=int(0.5 / DT_MDL)) is None   # 1초 안 됨
+  assert _trust(_lane(4, [8, 8, 8], [8, 8, 8], [0, 0, 0]), False, False, n) is None  # 차로 수보다 큰 번호
