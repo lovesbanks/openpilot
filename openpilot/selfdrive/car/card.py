@@ -430,7 +430,9 @@ class Car:
       now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
       model_v2 = self.sm['modelV2'] if self.sm.valid['modelV2'] and self.sm.alive['modelV2'] else None
       radar_state = self.sm['radarState'] if self.sm.valid['radarState'] and self.sm.alive['radarState'] else None
-      native_cancelled = CS.cruiseCancelState and (CC.leftBlinker or CC.rightBlinker or CC.assistantLaneSignalId)
+      # K9: 오토크루즈를 꺼도 NOO·회전은 계속하므로 깜빡이도 유지
+      native_cancelled = CS.cruiseCancelState and ((self.CP.carFingerprint != "KIA_K9" and (CC.leftBlinker or CC.rightBlinker)) or
+                                                   CC.assistantLaneSignalId)
       if native_cancelled or (CC.assistantLaneSignalId and not (CC.latActive and model_v2 is not None and
           model_v2.meta.assistantLaneSignalRoute == 'native' and model_v2.meta.assistantLaneSignalId == CC.assistantLaneSignalId and
           all(self.sm.alive[k] and self.sm.valid[k] and 0 <= time.monotonic()-self.sm.recv_time[k] < .2 for k in ('carControl', 'modelV2')))):

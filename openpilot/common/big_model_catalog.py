@@ -14,11 +14,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 DIRECTORY = ROOT / 'openpilot/selfdrive/modeld/model_catalog'
 DEFAULT = 'n16'
-# K9: 기본 내장 모델(cd210 자리)은 Scarab을 예전 k9-1.0.0 방식(modeld 직접 실행)으로 돌린다. G4의 분리 실행('scarab')은 목록에서 뺌(진욱님 12-22)
-# 'K9-scarab-nav' = 당근 K-model Nav(콤마 k-model, 내비 안내 입력). 이름만 진욱님이 정한 것이고 Scarab 모델이 아님
-# 모델 파일이 있을 때만 목록에 나옴. lovesbanks로 복사할 때는 파일(71MB)을 빼므로 거기서는 k9-scarab만 보임
-K_MODEL_FILE = ROOT / 'openpilot/selfdrive/modeld/models/k-model.onnx'
-INTERNAL = {'cd210': 'k9-scarab'} | ({'k-model': 'K9-scarab-nav'} if K_MODEL_FILE.is_file() else {})  # 표시 이름만
+# K9: 기본 내장 모델(cd210 자리)은 Scarab을 예전 k9-1.0.0 방식(modeld 직접 실행)으로 돌린다. G4의 분리 실행('scarab')은 목록에서 뺌(진욱님 12-22). 예전에 골라 둔 기기는 기본값으로 돌아감
+INTERNAL = {'cd210': 'k9-scarab'}  # 표시 이름만
 INTERNAL_DEFAULT = 'cd210'
 
 
@@ -118,7 +115,7 @@ def internal_failed():
   # Never retry a failed worker on every modeld restart during this boot.
   path = storage() / 'boot-selection.json'
   boot = read_json(path)
-  if boot.get('boot') == boot_id() and boot.get('internal') in ('scarab', 'k-model'):
+  if boot.get('boot') == boot_id() and boot.get('internal') == 'scarab':
     atomic_json(path, {**boot, 'internal': 'cd210', 'internal_failed': True})
 
 

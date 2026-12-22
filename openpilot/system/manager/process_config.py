@@ -92,6 +92,17 @@ def enable_dm_model(started, params, CP: car.CarParams) -> bool:
 #def enable_connect(started, params, CP: car.CarParams) -> bool:
 #  return params.get_int("EnableConnect") > 0
 
+def enable_k9_lane_color(started, params, CP: car.CarParams) -> bool:
+  # K9(12-22): 콤마 카메라로 차선 색·종류(흰/노랑, 점선/실선)를 읽어 기록만 함(ssikssik/openpilot carrot-ssikssik의 lane_type).
+  # 주행 판단·계기판에는 아직 쓰지 않음. CcncLaneTypeDetection 1/2/3 = 초당 5/10/20번, 0이면 시작하지 않음.
+  if not started:
+    return False
+  from openpilot.selfdrive.carrot.lane_type.marking import RATES
+  try:
+    return CP.carFingerprint == "KIA_K9" and params.get_int("CcncLaneTypeDetection") in RATES
+  except (TypeError, ValueError):
+    return False
+
 def enable_xiaoge_data(started, params, CP: car.CarParams) -> bool:
   # Manager additionally waits for this onroad session's healthy startup.
   return started and params.get_bool("ShareData")
@@ -196,6 +207,7 @@ procs = [
   # Starts after onroad readiness, when manager already has live IPC mappings.
   # Launch a fresh interpreter instead of forking that running manager state.
   PythonProcess("xiaoge_data", "openpilot.selfdrive.carrot.xiaoge_data", enable_xiaoge_data, spawn=True),
+  PythonProcess("k9_lane_color", "openpilot.selfdrive.carrot.k9_lane_color", enable_k9_lane_color, spawn=True),
 
   # C3x lite has no speaker; mirror alerts to the GPIO buzzer instead.
   PythonProcess("beep", "openpilot.selfdrive.controls.beep", c3x_lite, enabled=TICI),

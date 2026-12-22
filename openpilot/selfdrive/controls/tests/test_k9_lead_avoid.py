@@ -80,3 +80,173 @@ def test_keeps_passing_when_more_slow_cars_in_right_lane():
   assert run(j, more, 16.0) is None
   # 그 차도 지나 오른쪽 앞이 비면 복귀
   assert run(j, base(v_ego=100 * KPH), 2.0) == 'laneRight'
+
+
+def passing(**kw):
+  """왼쪽 추월을 끝내고 왼쪽 차로에 있는 상태."""
+  j = LeadAvoidJudge(AvoidConfig(mode=4))
+  assert run(j, base(), 10.0) == 'laneLeft'
+  j.update(base(lane_change_idle=False))
+  j.update(base(lane_change_done=True, lane_change_dir='laneLeft', **kw))
+  assert j.ret['phase'] == 'passing'
+  return j
+
+
+FAST = dict(v_ego=100 * KPH, lead_status=False)
+
+
+def test_brief_touch_does_not_forget_return():
+  for sec, want in ((0.05, 'laneRight'), (0.9, 'laneRight'), (1.05, None)):
+    j = passing()
+    run(j, base(**FAST), 2.0)
+    run(j, base(driver_override=True, **FAST), sec)
+    assert run(j, base(**FAST), 20.0) == want, sec
+  j = passing()                       # 스친 것이 여러 번이어도 더하지 않음
+  for _ in range(4):
+    run(j, base(driver_override=True, **FAST), 0.5); run(j, base(**FAST), 0.5)
+  assert run(j, base(**FAST), 20.0) == 'laneRight'
+  j = passing()                       # 손이 닿아 있는 동안에는 복귀를 시작하지 않음
+  run(j, base(**FAST), 11.5)
+  assert run(j, base(driver_override=True, **FAST), 0.9) is None
+
+
+def test_already_returned_does_not_move_again():
+  j = passing()
+  run(j, base(**FAST), 2.0)
+  run(j, base(lane_change_idle=False, **FAST), 5.0)
+  j.update(base(lane_change_done=True, lane_change_dir='laneRight', **FAST))
+  assert j.ret is None and run(j, base(**FAST), 200.0) is None
+  j = passing()                       # 왼쪽으로 한 번 더 간 것은 복귀가 아님
+  j.update(base(lane_change_done=True, lane_change_dir='laneLeft', **FAST))
+  assert run(j, base(**FAST), 20.0) == 'laneRight'
+
+
+def test_no_keep_passing_near_right_exit():
+  slow = dict(right_lead_status=True, right_lead_drel=60.0, right_lead_vlead=75 * KPH, **FAST)
+  j = passing()
+  assert run(j, base(dist_to_turn_m=5000.0, **slow), 16.0) is None          # 멀면 지금처럼 계속 추월
+  assert run(j, base(dist_to_turn_m=1900.0, exit_right=True, **slow), 1.0) == 'laneRight'    # 2km 안이면 돌아감
+  j = passing()
+  assert run(j, base(dist_to_turn_m=1900.0, **slow), 16.0) is None   # 왼쪽 분기·톨게이트면 오른쪽으로 서두르지 않음
+  j = passing()
+  assert run(j, base(dist_to_turn_m=1900.0, exit_right=True, **{**slow, 'right_ok': False}), 16.0) is None   # 옆이 막혔으면 기다림
+
+
+def test_blocked_return_is_retried_and_aborted_overtake_is_cleared():
+  j = passing()
+  n, stopped = 0, None
+  for _ in range(int(600 / DT)):                                            # 10분 내내 막혀 있음
+    n += bool(j.update(base(**FAST)))
+  assert n == 3 and j.ret is None                                           # 알림은 3번까지만
+  j = passing()
+  run(j, base(right_ok=False, **FAST), 60.0)
+  assert run(j, base(right_ok=False, v_ego=100 * KPH, lead_drel=150.0, lead_vlead=0.0), 5.0) == 'laneLeft'   # 추월 중에도 정지 차량 회피
+  j = passing()                                                             # 요청했지만 움직이기 전에 막힘 → 다시
+  run(j, base(**FAST), 11.9)
+  while j.ret['phase'] != 'returning':
+    j.update(base(**FAST))
+  j.update(base(lane_change_idle=False, **FAST)); j.update(base(**FAST))
+  assert j.ret['phase'] == 'passing' and run(j, base(**FAST), 11.0) == 'laneRight'
+  j.update(base(lane_change_idle=False, lane_change_moving=True, **FAST)); j.update(base(**FAST))
+  assert j.ret is None and j.slow_cool == 0.0                               # 돌아오다 멈춘 것은 다시 하지 않음
+  j = LeadAvoidJudge(AvoidConfig(mode=4))
+  assert run(j, base(), 10.0) == 'laneLeft'
+  run(j, base(lane_change_idle=False), 1.0)
+  j.update(base())                                                          # 끝나지 않고 취소됨
+  assert j.ret is None and j.slow_cool > 25.0 and j.cooldown == 0.0
+  j = passing()
+  for _ in range(19):
+    j.manual(DT)
+  assert j.ret is not None
+  j.manual(DT)
+  assert j.ret is None                                                      # 핸들 보조를 끄고 1초 넘게 직접 운전
+  j = passing()                                                             # 요청 뒤 손을 1초 대면 요청도 거둠
+  while j.ret['phase'] != 'returning':
+    j.update(base(**FAST))
+  run(j, base(driver_override=True, **FAST), 1.1)
+  assert j.ret is None and j.pending is None and run(j, base(**FAST), 100.0) is None
+
+
+def _helper(phase='passing'):
+  from types import SimpleNamespace as N
+  from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+  d = DesireHelper()
+  d.k9LeadAvoidMode, d.k9OvertakeBusBlock = 4, 0
+  d.k9_lead_avoid.ret = {'phase': phase, 'dir': 'laneLeft', 'gap': 0.0, 'vlead': 20.0, 't': 0.0, 'wait': 0.0}
+  cs = N(vEgo=27.0, vCruise=100.0, steeringPressed=False, steeringTorque=0.0, brakePressed=False, leftBlinker=False, rightBlinker=False,
+         leftBlindspot=False, rightBlindspot=False)
+  cm = N(xDistToTurn=1500, xTurnInfo=4, vTurnSpeed=0, nRoadLimitSpeed=100, atcType='fork right prepare')
+  rs = N(leadsLeft=[], leadsRight=[], leadOne=N(status=False, dRel=0.0, vLead=0.0, modelProb=0.0))
+  return d, lambda lat=True: d._k9_lead_avoid(cs, cm, rs, lat, 0)
+
+
+def test_helper_reports_change_end_and_drops_prompt():
+  from openpilot.cereal import log
+  S, D = log.LaneChangeState, log.LaneChangeDirection
+  for states, crossed, gone in (((S.laneChangeStarting, S.laneChangeFinishing, S.off), True, True),
+                                ((S.laneChangeStarting, S.laneChangeFinishing, S.preLaneChange), True, True),   # 깜빡이가 켜진 채 끝남
+                                ((S.laneChangeStarting, S.off), True, True),                                    # 넘은 뒤 취소
+                                ((S.laneChangeStarting, S.off), False, False)):                                 # 넘기 전에 취소
+    d, step = _helper()
+    for st in states:
+      d.lane_change_state = st
+      d.lane_change_direction = D.right if st in (S.laneChangeStarting, S.laneChangeFinishing) else D.none
+      d.crossing.since = 0.5 if crossed else -1.0
+      step()
+      assert not d.k9AvoidLog.startswith('K9AV:ERR')
+    assert (d.k9_lead_avoid.ret is None) is gone, states
+  d, step = _helper()                        # 끝나는 순간 핸들 보조가 잠깐 끊겨도 끝남을 잊지 않음
+  for st, lat in ((S.laneChangeFinishing, True), (S.off, False), (S.off, True)):
+    d.lane_change_state, d.lane_change_direction = st, D.right if st == S.laneChangeFinishing else D.none
+    step(lat)
+  assert d.k9_lead_avoid.ret is None
+  d, step = _helper('returning')             # 복귀 알림 중 핸들 보조를 1초 넘게 끄면 알림도 거둠
+  d.k9_lead_avoid.pending, d.k9Prompt, d._k9_prompt_frames = 'laneRight', 'return:laneRight', 160
+  for _ in range(25):
+    step(False)
+  assert d._k9_prompt_frames == 0 and d.k9_lead_avoid.pending is None
+
+
+def test_rejected_overtake_does_not_return_again():
+  j = LeadAvoidJudge(AvoidConfig(mode=4))
+  assert run(j, base(), 10.0) == 'laneLeft'
+  run(j, base(lane_change_idle=False, lane_change_moving=True), 3.0)
+  j.update(base(lane_change_done=True, lane_change_dir='laneLeft', lane_change_cancelled=True))
+  assert j.ret is None and run(j, base(**FAST), 200.0) is None
+
+
+def test_return_retry_does_not_block_stopped_car():
+  stop = base(v_ego=100 * KPH, lead_drel=150.0, lead_vlead=0.0)
+  j = passing()
+  run(j, base(right_ok=False, **FAST), 62.0)
+  assert run(j, base(**FAST), 1.0) == 'laneRight' and j.pending == 'laneRight'
+  assert run(j, stop, 1.5) == 'laneLeft' and j.first_reason == 'stopped:laneLeft'      # 복귀 대기 중에도 먼저
+  j = passing()
+  run(j, base(right_ok=False, **FAST), 62.0)
+  run(j, base(**FAST), 11.0)                                                            # 복귀가 10초 만에 만료
+  assert j.cooldown == 0.0 and run(j, stop, 1.5) == 'laneLeft'
+  j = passing()                                                                         # 왼쪽으로 한 번 더 옮긴 뒤에도 막힌 복귀는 재시도
+  run(j, base(lane_change_idle=False, lane_change_moving=True, **FAST), 3.0)
+  j.update(base(lane_change_done=True, lane_change_dir='laneLeft', **FAST))
+  assert run(j, base(**FAST), 15.0) == 'laneRight'
+  j.update(base(lane_change_idle=False, **FAST)); j.update(base(**FAST))
+  assert j.ret is not None and j.ret['phase'] == 'passing'
+
+
+def test_helper_exit_side_and_stale_done():
+  from openpilot.cereal import log
+  d, step = _helper()
+  seen = []
+  orig = d.k9_lead_avoid.update
+  d.k9_lead_avoid.update = lambda x: (seen.append(x), orig(x))[1]
+  cm = step.__closure__[[c for c in step.__code__.co_freevars].index('cm')].cell_contents
+  for turn, dist, jt, js, jd, want in ((4, 1500, 0, 0, 0, True), (4, 1500, 2, 0, 800, True), (4, 1500, 1, 1, 800, True), (4, 3000, 2, 0, 800, False),
+                                       (3, 1500, 0, 0, 0, False), (7, 1500, 0, 0, 0, False), (-1, 0, 1, 2, 900, True)):
+    cm.xTurnInfo, cm.xDistToTurn, cm.vehicleNaviJunctionType, cm.vehicleNaviJunctionSide, cm.vehicleNaviJunctionDistance = turn, dist, jt, js, jd
+    step()
+    assert seen[-1].exit_right is want, (turn, dist, jt, js, jd)
+  d._k9_prev_lc = log.LaneChangeState.laneChangeFinishing
+  for _ in range(30):
+    step(False)
+  step()
+  assert not seen[-1].lane_change_done

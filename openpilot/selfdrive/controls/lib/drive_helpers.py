@@ -1,3 +1,4 @@
+import math
 import numpy as np
 from openpilot.cereal import log
 from opendbc.car.vehicle_model import ACCELERATION_DUE_TO_GRAVITY
@@ -100,10 +101,13 @@ def laneless_curvature_smooth_tau(v_ego: float, target_curvature: float, prev_cu
   straight_weight = float(np.interp(curv_mag, LANELESS_LOW_SPEED_CURV_BP, [1.0, 0.0]))
   return LANELESS_CURVATURE_SMOOTH_TAU + LANELESS_LOW_SPEED_SMOOTH_EXTRA_TAU * speed_weight * straight_weight
 
-def clip_curvature(v_ego, prev_curvature, new_curvature, roll):
+def clip_curvature(v_ego, prev_curvature, new_curvature, roll,
+                   max_lat_accel_low=MAX_LATERAL_ACCEL_NO_ROLL_LOW_SPEED,
+                   max_lat_accel_high=MAX_LATERAL_ACCEL_NO_ROLL,
+                   max_lat_jerk=MAX_LATERAL_JERK):
   # This function respects ISO lateral jerk and acceleration limits + a max curvature
   v_ego = max(v_ego, MIN_SPEED)
-  max_curvature_rate = MAX_LATERAL_JERK / (v_ego ** 2)  # inexact calculation, check https://github.com/commaai/openpilot/pull/24755
+  max_curvature_rate = max_lat_jerk / (v_ego ** 2)  # inexact calculation, check https://github.com/commaai/openpilot/pull/24755
   new_curvature = np.clip(new_curvature,
                           prev_curvature - max_curvature_rate * DT_CTRL,
                           prev_curvature + max_curvature_rate * DT_CTRL)
@@ -114,7 +118,7 @@ def clip_curvature(v_ego, prev_curvature, new_curvature, roll):
   max_lateral_accel_no_roll = float(np.interp(
     v_ego,
     [80 / 3.6, 120 / 3.6],
-    [MAX_LATERAL_ACCEL_NO_ROLL_LOW_SPEED, MAX_LATERAL_ACCEL_NO_ROLL],
+    [max_lat_accel_low, max_lat_accel_high],
   ))
   max_lat_accel = max_lateral_accel_no_roll + roll_compensation
   min_lat_accel = -max_lateral_accel_no_roll + roll_compensation
@@ -152,3 +156,78 @@ def get_curvature_from_plan(yaws, yaw_rates, t_idxs, vego, action_t):
   psi_target = np.interp(action_t, t_idxs, yaws)
   psi_rate = yaw_rates[0]
   return curv_from_psis(psi_target, psi_rate, vego, action_t)
+
+
+# ---- K9(12-22): ssikssik/openpilot carrot-ssikssik(MIT)에서 가져온 조향 도우미. 기본값이면 원래 동작과 같음 ----
+K9_LAT_LIMIT_RANGE = ((0.5, 6.0), (0.5, 4.0), (0.5, 10.0))   # 저속 옆가속, 고속 옆가속, 저크의 허용 범위(m/s², m/s³)
+
+
+def read_lat_accel_limits(params):
+  """clip_curvature에 쓸 한도(저속 옆가속, 고속 옆가속, 저크). 설정 단위는 0.1. 읽지 못하거나 이상한 값이면 원래 상수."""
+  base = (MAX_LATERAL_ACCEL_NO_ROLL_LOW_SPEED, MAX_LATERAL_ACCEL_NO_ROLL, MAX_LATERAL_JERK)
+  out = []
+  for key, default, (lo, hi) in zip(("LatAccelMaxLow", "LatAccelMaxHigh", "LatJerkMax"), base, K9_LAT_LIMIT_RANGE):
+    try:
+      value = float(params.get_int(key)) * 0.1
+    except Exception:
+      value = default
+    if not math.isfinite(value) or value <= 0.0:
+      value = default
+    out.append(float(min(max(value, lo), hi)))
+  return tuple(out)
+
+
+ENTRY_LEAD_RATE_TAU = 0.15       # 초, 곡률 변화율을 고르게 하는 시간
+ENTRY_LEAD_MAX_FRACTION = 0.35   # 더하는 양의 한도: 현재 목표 곡률의 35%
+ENTRY_LEAD_MAX_CURVATURE = 0.01  # 1/m, 절대 한도
+ENTRY_LEAD_SPEED_BP = (8.0, 12.0)  # m/s, 이 사이에서 0 → 100%
+ENTRY_LEAD_MAX_SECONDS = 0.5
+ENTRY_LEAD_PARAM_PERIOD = 50
+
+
+class EntryLeadCorrector:
+  """커브에 들어갈 때(목표 곡률이 커지는 동안)만 조금 미리 꺾는 양(곡률)을 돌려준다. LatEntryLead: 0.01초 단위, 0이면 끔(기본).
+  일정한 커브·빠져나오는 구간은 0. 조향 제어기에 넘기는 값에만 더하고 목표 곡률 자체(기록·한도)는 바꾸지 않는다."""
+
+  def __init__(self, params, dt=DT_CTRL):
+    self.params = params
+    self.dt = dt
+    self.lead_time = 0.0
+    self._frame = 0
+    self.reset()
+
+  def reset(self):
+    self._prev = None
+    self._rate = 0.0
+    self.last_lead = 0.0
+
+  def _read_lead_time(self):
+    try:
+      value = float(self.params.get_int("LatEntryLead")) * 0.01
+    except Exception:
+      value = 0.0
+    if not math.isfinite(value):
+      value = 0.0
+    return float(min(max(value, 0.0), ENTRY_LEAD_MAX_SECONDS))
+
+  def update(self, desired_curvature, v_ego, active, suppress=False):
+    if self._frame % ENTRY_LEAD_PARAM_PERIOD == 0:
+      self.lead_time = self._read_lead_time()
+    self._frame += 1
+    k = float(desired_curvature)
+    if not active or not math.isfinite(k) or not math.isfinite(v_ego):
+      self.reset()
+      return 0.0
+    if self._prev is None:
+      self._prev = k
+    raw_rate = (k - self._prev) / self.dt
+    self._prev = k
+    alpha = self.dt / (ENTRY_LEAD_RATE_TAU + self.dt)
+    self._rate += alpha * (raw_rate - self._rate)
+    if suppress or self.lead_time <= 0.0 or self._rate * k <= 0.0 or raw_rate * k <= 0.0:
+      self.last_lead = 0.0
+      return 0.0
+    strength = float(np.interp(v_ego, ENTRY_LEAD_SPEED_BP, [0.0, 1.0]))
+    limit = min(ENTRY_LEAD_MAX_FRACTION * abs(k), ENTRY_LEAD_MAX_CURVATURE)
+    self.last_lead = float(np.clip(self.lead_time * self._rate * strength, -limit, limit))
+    return self.last_lead

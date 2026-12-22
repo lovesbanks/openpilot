@@ -395,7 +395,7 @@ class CarrotServ:
     self.k9AtcTurnStartDist = min(1000, max(0, self._get_int_param("K9AtcTurnStartDist", 0)))
     # K9: 분기 차선변경 시작 거리 자동 계산(카메라가 본 남은 차로 수 기준). 0 끔, 1 켬
     self.k9AtcForkAuto = self._get_int_param("K9AtcForkAuto", 0)
-    # K9: 진출 차선변경이 옆 차 때문에 대기할 때 틈 만들기. 0 끔, 1 판단만 기록, 2 감속 적용
+    # K9: 미리 차로 옮기기·진출 차선변경이 옆 차 때문에 대기할 때 틈 만들기. 0 끔, 1 판단만 기록, 2 감속 적용
     self.k9AtcGapMode = self._get_int_param("K9AtcGapMode", 1)
     self.k9ForkCancelHold = self._get_int_param("K9ForkCancelHold", 5)
     self.k9ExitMemMode = self._get_int_param("K9ExitMemMode", 1)
@@ -1668,6 +1668,45 @@ class CarrotServ:
       latch[2] = True
     return latch[2]
 
+  def _k9_gap_cap(self, sm, CS, v_ego_kph, controlled_access, now):
+    """K9 틈 만들기: 속도 상한(km/h). 해당 없으면 250."""
+    try:
+      _gt = self.atcType[:-len(" prepare")] if self.atcType.endswith(" prepare") else self.atcType
+      if getattr(self, "k9AtcGapMode", 0) > 0 and _gt in ("fork right", "fork left"):
+        from openpilot.selfdrive.carrot import k9_exit_assist as _k9x
+        from openpilot.cereal import log as _k9log
+        _left = _gt == "fork left"
+        if getattr(self, "_k9_gap", None) is None or self._k9_gap_left != _left:
+          _cool = getattr(getattr(self, '_k9_gap', None), 'cool_t', 0.0)
+          self._k9_gap = _k9x.GapMaker()
+          self._k9_gap.cool_t = _cool
+          self._k9_gap_t, self._k9_gap_state, self._k9_gap_left = now, 'idle', _left
+        _lcs, _meta = _k9log.LaneChangeState, sm['modelV2'].meta
+        _live = bool(sm.alive['modelV2'] and sm.alive['radarState'] and sm.alive['carState'])
+        _why = _k9x.noo_wait(_meta.desireLog, 'L' if _left else 'R') if _live else ""
+        _objs = [(float(o.dRel), float(o.vRel)) for o in (sm['radarState'].leadsLeft if _left else sm['radarState'].leadsRight)] if _live else []
+        _fast_road = bool(controlled_access or self.nRoadLimitSpeed >= 80)
+        _allowed = _live and _fast_road and not CS.gasPressed and not CS.brakePressed
+        _t = self._k9_gap.update(min(0.5, max(0.0, now - self._k9_gap_t)), _allowed, _why in ("SIDE", "BSD", "FRONT"),
+                                 _why == "READY", _meta.laneChangeState in (_lcs.laneChangeStarting, _lcs.laneChangeFinishing),
+                                 _objs, float(v_ego_kph), float(self.xDistToTurn),
+                                 blind=_live and bool(CS.leftBlindspot if _left else CS.rightBlindspot))
+        self._k9_gap_t = now
+        if self._k9_gap.state != self._k9_gap_state:
+          self._k9_gap_state = self._k9_gap.state
+          print(f"[carrot_serv] K9 gap: {self._k9_gap.state} target={_t} v={v_ego_kph:.0f} dist={self.xDistToTurn} why={_why}")
+        if _t is not None and self.k9AtcGapMode >= 2:
+          return float(_t)
+      elif getattr(self, "_k9_gap", None) is not None:
+        # 안내가 잠깐 끊겨도 20초 쉬는 시간은 이어 감(껐다 켰다 하지 않게)
+        self._k9_gap.update(min(0.5, max(0.0, now - self._k9_gap_t)), False, False, False, False, [], float(v_ego_kph), 0.0)
+        self._k9_gap_t = now
+    except Exception as e:
+      if not getattr(self, "_k9_gap_err", False):
+        self._k9_gap_err = True
+        print(f"[carrot_serv] K9 gap error: {e!r}")
+    return 250
+
   def _k9_signal_hold(self, sm, v_kph, controlled_access, now):
     """K9SignalPrep: 시내(제한 70 이하, 자동차전용도로 아님)에서 교차로가 200m 안이면(티맵 좌·우회전 안내,
     티맵 차로 그림 지점) 그 순간 속도(+2km/h, 최소 40km/h)보다 더 빨라지지 않게 함. 감속을 시키지는 않음.
@@ -2264,31 +2303,8 @@ class CarrotServ:
       #self.debugText = ""
       pass
 
-    # K9: 진출 차선변경이 옆 차 때문에 대기 중이면 틈 만들기(모드 2에서만 속도에 반영)
-    k9_gap_speed = 250
-    try:
-      if getattr(self, "k9AtcGapMode", 0) > 0 and self.atcType in ("fork right", "fork left"):
-        if getattr(self, "_k9_gap", None) is None:
-          from openpilot.selfdrive.carrot.k9_exit_assist import GapMaker
-          self._k9_gap = GapMaker(); self._k9_gap_t = now; self._k9_gap_state = 'idle'
-        from openpilot.cereal import log as _k9log
-        _lc = sm['modelV2'].meta.laneChangeState
-        _objs = sm['radarState'].leadsRight if self.atcType == "fork right" else sm['radarState'].leadsLeft
-        _t = self._k9_gap.update(min(0.5, max(0.0, now - self._k9_gap_t)), atc_controlled_access,
-                                 _lc == _k9log.LaneChangeState.preLaneChange,
-                                 _lc in (_k9log.LaneChangeState.laneChangeStarting, _k9log.LaneChangeState.laneChangeFinishing),
-                                 [(float(o.dRel), float(o.vRel)) for o in _objs] if sm.alive['radarState'] else [],
-                                 float(v_ego_kph), float(self.xDistToTurn))
-        self._k9_gap_t = now
-        if self._k9_gap.state != self._k9_gap_state:
-          self._k9_gap_state = self._k9_gap.state
-          print(f"[carrot_serv] K9 gap: {self._k9_gap.state} target={_t} v={v_ego_kph:.0f} dist={self.xDistToTurn}")
-        if _t is not None and self.k9AtcGapMode >= 2:
-          k9_gap_speed = _t
-      elif getattr(self, "_k9_gap", None) is not None:
-        self._k9_gap = None
-    except Exception:
-      k9_gap_speed = 250
+    # K9: 미리 차로 옮기기(NOO)·진출 차선변경이 옆 차 때문에 대기 중이면 틈 만들기(모드 2에서만 속도에 반영)
+    k9_gap_speed = self._k9_gap_cap(sm, CS, v_ego_kph, atc_controlled_access, now)
 
     # K9: 차로 안 정지 차량 앞 정지(카메라와 레이더가 함께 멈춘 차로 볼 때만). 모드 1 기록, 모드 2 목표 속도를 낮춤
     k9_stop_speed = 250

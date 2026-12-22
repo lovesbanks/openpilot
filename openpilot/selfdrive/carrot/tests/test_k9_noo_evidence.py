@@ -29,7 +29,8 @@ def test_traffic_overrides_noline_only():
   r = [run(o, lane_seen_frames=3) for _ in range(int((TRAFFIC_HOLD_S - 1) / 0.05))]
   assert not any(":NOLINE" in x for x in r) and any(":START" in x for x in r)   # 6초 동안 기억, 그 사이 시작
   o.cool_t = 0.0
-  assert run(o, n=40, lane_seen_frames=3).endswith(":NOLINE")      # 6초 지나면 다시 막음
+  o.traffic_t = 1.0
+  assert ":OK" in run(o, n=15, lane_seen_frames=3) and run(o, n=10, lane_seen_frames=3).endswith(":NOLINE")      # 기억이 끝나면 다시 막음
   o = NooObserver()
   assert run(o, lane_seen_frames=3, traffic=True, line_raw=1).split(":")[3] == "SOLID"     # 실선은 그대로 막음
   assert run(o, lane_seen_frames=3, traffic=True, bsd=True).split(":")[3] == "BSD"

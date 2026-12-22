@@ -16,6 +16,12 @@ def set_lane_change_blinkers(cc, meta):
     cc.rightBlinker = meta.laneChangeDirection == log.LaneChangeDirection.right
 
 
+def set_k9_blinkers(cc, meta, fresh):
+  """K9(12-22): 깜빡이는 desire_helper가 정한 것(desireLog의 K9BL)만 쓴다. 운전자가 켠 깜빡이로 대기 중인 상태는 넣지 않음."""
+  mark = meta.desireLog.split(" |K9BL:", 1)[1][:1] if fresh and " |K9BL:" in meta.desireLog else ""
+  cc.leftBlinker, cc.rightBlinker = mark == "L", mark == "R"
+
+
 def native_indicator(cp):
   if cp.passive:
     return None

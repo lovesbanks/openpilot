@@ -18,6 +18,7 @@ from opendbc.car.vehicle_model import VehicleModel
 from opendbc.car.interfaces import CarInterfaceBase
 from openpilot.selfdrive.controls.lib.carrot_cruise import candidate as carrot_cruise_candidate
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature, get_lag_adjusted_curvature, laneless_curvature_smooth_tau
+from openpilot.selfdrive.controls.lib.drive_helpers import EntryLeadCorrector, read_lat_accel_limits  # K9(12-22)
 from openpilot.selfdrive.controls.lib.latcontrol import MIN_LATERAL_CONTROL_SPEED
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
@@ -43,6 +44,7 @@ def control_fixture():
         'lateral_vehicle_parameters': lateral_vehicle_parameters,
         'set_lane_change_blinkers': set_lane_change_blinkers,
         'inhibit_faulted_controls': inhibit_faulted_controls,
+        'EntryLeadCorrector': EntryLeadCorrector, 'read_lat_accel_limits': read_lat_accel_limits, 'log': log,   # K9(12-22)
         'cloudlog': NS(error=lambda msg: pytest.fail(msg))}
   exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), 'exec'), ns)
   cp = car.CarParams.new_message(brand='hyundai', steerRatio=12.81, wheelbase=2.84, mass=1600,
@@ -72,7 +74,8 @@ def control_fixture():
                LoC=NS(reset=lambda: None, update=lambda *args: (0.0, 0.0, 0.0), long_control_state='off'),
                carrot_controls=NS(lat_suspend_control=lambda cs, active: active), is_vw_meb=False,
                desired_curvature=0.0, lateral_startup=LateralStartupGate(), lateral_started=False,
-               steer_limited_by_safety=False)
+               steer_limited_by_safety=False,
+               k9_entry_lead=None, k9_lat_limits=None, k9_sr_high=100.0, k9_lat_frame=0)   # K9(12-22) Controls.__init__과 같은 처음 값
   return control, lambda: ns['state_control'](control)
 
 

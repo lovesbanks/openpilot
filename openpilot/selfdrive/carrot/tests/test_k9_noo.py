@@ -15,9 +15,10 @@ def run(o, n=1, **kw):
 def test_k9_noo_observer():
   o = NooObserver()
   assert run(o) == "K9NOO:R:1500:OK"
-  assert run(o, 25).endswith(":GO") and o.notice and not o.start      # 1초 넘게 유지되면 예고
-  r = [run(o) for _ in range(45)]
-  assert any(x.endswith(":START") for x in r) and r[-1].endswith(":COOL")   # 예고 2초 뒤 한 번 시작, 그 뒤 10초 쉼
+  r = [run(o) for _ in range(25)]
+  i = next(k for k, x in enumerate(r) if x.endswith(":START"))
+  assert 17 <= i <= 21                                     # 1초 확인 뒤 기다리지 않고 바로 시작(12-22 진욱님)
+  assert sum(x.endswith(":START") for x in r) == 1 and r[-1].endswith(":COOL") and o.notice   # 한 번만 시작, 알림은 시작과 함께
   o.cool_t = 0.0
   assert run(o, dist=100.0).endswith(":NEAR")
   assert run(o, bsd=True).endswith(":BSD") and run(o).endswith(":OK")   # 끊기면 다시 1초 확인
@@ -63,3 +64,20 @@ def test_k9_exit_keep_block():
   assert not exit_keep_block("fork right canceled", 3000, True, True)
   assert not exit_keep_block("turn left", 300, True, False)
   assert exit_keep_block("fork left", 1000, True, False)
+
+
+def test_k9_noo_two_seconds_with_auto_blinker():
+  """깜빡이 자동(12-22 진욱님 "2초"): 조건이 맞기 시작한 때부터 2초 뒤 시작. 그동안 ok_t > 0 → 호출 쪽이 깜빡이를 켬."""
+  o = NooObserver()
+  o.notice_s = 1.0
+  r = [run(o) for _ in range(60)]
+  i = next(k for k, x in enumerate(r) if x.endswith(":START"))
+  assert 37 <= i <= 41
+  o = NooObserver()
+  o.notice_s = 1.0
+  [run(o) for _ in range(30)]
+  assert o.ok_t > 0
+  run(o, bsd=True)                                          # 중간에 사각지대 → 처음부터
+  assert o.ok_t == 0.0
+  r = [run(o) for _ in range(45)]
+  assert 37 <= next(k for k, x in enumerate(r) if x.endswith(":START")) <= 41

@@ -197,6 +197,8 @@ class CarInterface(CarInterfaceBase):
         # these cars require a special panda safety mode due to missing counters and checksums in the messages
         ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.hyundaiLegacy)]
         print("$$$Legacy Safety Model")
+        if candidate == CAR.KIA_K9:
+          ret.safetyConfigs[0].safetyParam |= HyundaiSafetyFlags.K9_BLINKER_TEST.value  # K9 전용: 주차 깜빡이 시험
       else:
         ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.hyundai, 0)]
 

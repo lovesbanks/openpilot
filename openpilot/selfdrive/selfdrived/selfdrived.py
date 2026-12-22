@@ -172,6 +172,8 @@ class SelfdriveD:
     self.ignored_processes = set()
     if HARDWARE.get_device_type() == 'tici' and os.path.exists('/dev/nvme0'):
       self.ignored_processes = {'loggerd', }
+    # K9(12-22): 차선 색 인식은 기록 전용. 이 프로그램이 죽어도 자율주행 경고·해제로 이어지지 않게 함
+    self.ignored_processes = set(self.ignored_processes) | {'k9_lane_color'}
 
     # Determine startup event
     self.startup_event = EventName.startup #if build_metadata.openpilot.comma_remote and build_metadata.tested_channel else EventName.startupMaster

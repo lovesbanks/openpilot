@@ -6,11 +6,12 @@ K9(구형 CAN)는 원본이 요구하는 뒤쪽 거리 신호(tbtRearInputsAvail
 원본 조건으로는 절대 시작되지 않는다. 그래서 K9에서 쓸 수 있는 신호(후측방 경고, 앞 레이더, 카메라 차선)만으로 판단해 본다."""
 
 MAX_DIST_M = 5000.0   # K9(12-21 진욱님): 2km→5km. 진욱님은 분기 4.4~5.6km 전에 옮김(로그). 한 번에 한 차로, 맨 끝 차로면 멈춤
-HAND_TOWARD_S = 1.0   # 분기 쪽으로 미는 손 힘이 이만큼 이어지면 2초 예고 없이 바로 시작(안전 확인은 그대로). 교차검증: 0.5초는 커브 보조 힘과 헷갈림
+HAND_TOWARD_S = 1.0   # 분기 쪽으로 미는 손 힘이 이만큼 이어지면 1초 확인도 줄여(0.3초) 바로 시작(안전 확인은 그대로). 교차검증: 0.5초는 커브 보조 힘과 헷갈림
 HAND_TOWARD_MAX_ANGLE = 5.0  # 핸들 각도가 이보다 크면(커브) 미는 힘을 '옮기라는 뜻'으로 보지 않음
 FAR_DIST_M = 2000.0   # 이보다 멀면 제한속도 80 이상 도로에서만(시내 분기에서 5km 동안 맨 끝 차로에 붙지 않게)
-CONFIRM_S = 1.0       # 조건이 이만큼 이어지면 예고(GO)
-NOTICE_S = 2.0        # 화면 예고 후 이만큼 더 이어지면 시작(START)
+CONFIRM_S = 1.0       # 조건이 이만큼 이어지면 시작(신호가 한순간 튀는 것 거르기)
+NOTICE_S = 0.0        # K9(12-22 진욱님 "2초도 길어 바로 차선변경해"): 예고하고 기다리는 시간 없앰(전에는 2초)
+ALERT_S = 2.0         # 시작과 동시에 화면·소리 알림을 띄워 두는 시간(기다리지 않음)
 COOLDOWN_S = 10.0     # 한 번 시작한 뒤 다음 판단까지
 COOLDOWN_NEAR_S = 6.0  # K9(12-19): 분기 1km 안이면 다음 차로로 더 빨리(여러 차로를 옮겨야 할 때 시간 부족 방지)
 NEAR_DIST_M = 1000.0
@@ -91,6 +92,7 @@ class NooObserver:
     self.log = ""
     self.side = ""
     self.start = False     # 이번 주기에 시작 요청(모드 2에서만 사용)
+    self.notice_s = NOTICE_S   # 시작 전에 더 기다리는 시간. 깜빡이 자동이면 1초(확인 1초 + 1초 = 깜빡이 2초 켠 뒤 옮김)
     self.notice = False    # 화면 예고 중
     self.traffic_t = 0.0   # 옆 차로 달리는 차를 본 기억(초)
     self.navi_in_t = 0.0   # 티맵 '지금 경로 차로' 이어진 시간
@@ -162,13 +164,13 @@ class NooObserver:
     else:
       reason = "OK"
     self.ok_t = self.ok_t + dt if reason == "OK" else 0.0
-    # K9(12-21 진욱님): 진욱님이 분기 쪽으로 핸들을 밀고 있으면(1초 이상, 호출 쪽에서 확인) 1초 확인·2초 예고 없이 바로 시작
+    # K9(12-21 진욱님): 진욱님이 분기 쪽으로 핸들을 밀고 있으면(1초 이상, 호출 쪽에서 확인) 1초 확인도 줄여 바로 시작
     if reason == "OK" and hand_toward and self.ok_t >= HAND_OK_HOLD_S:   # 교차검증 3차: 안전 조건도 0.3초는 이어져야
-      self.ok_t = CONFIRM_S + NOTICE_S
-      self.hand_notice_t = NOTICE_S   # 교차검증: 바로 시작해도 화면 알림(K9NOOP)을 2초 띄움
-    if reason == "OK" and self.ok_t >= CONFIRM_S + NOTICE_S:
-      reason = "START"      # 예고 2초 뒤에도 조건 유지: 시작
+      self.ok_t = CONFIRM_S + self.notice_s
+    if reason == "OK" and self.ok_t >= CONFIRM_S + self.notice_s:
+      reason = "START"      # 조건이 1초 이어짐: 바로 시작
       self.start = True
+      self.hand_notice_t = ALERT_S   # 시작과 동시에 화면 알림(K9NOOP) 2초
       self.ok_t = 0.0
       self.beyond_t = 0.0
       self.cool_t = COOLDOWN_NEAR_S if dist < NEAR_DIST_M else COOLDOWN_S

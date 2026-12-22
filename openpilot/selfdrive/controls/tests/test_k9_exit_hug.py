@@ -60,3 +60,91 @@ def test_guards_overshoot_and_wrong_way():
   assert _run(w, +1, pos=0.0, n=20) == 0.0                   # 같은 분기에서는 계속 끔
   _run(w, 0, n=1)                                            # 분기 구간을 벗어나면 풀림
   assert _run(w, +1, pos=0.0, n=20) != 0.0
+
+
+# 12-23 진욱님: 왼쪽 Y자 분기는 300~400m 전부터 왼쪽으로, 톨게이트 직후 200~300m 분기는 안내가 뜨는 즉시
+def _split_lines(left_gap, width):
+  # 내 위치에서 왼쪽 차선까지 left_gap, 두 차선 폭 width
+  return (X, [-left_gap] * 4), (X, [width - left_gap] * 4)
+
+
+def test_left_starts_at_400m_and_low_speed():
+  h = ExitHug(); h.mode = 2
+  assert _run(h, -1, dist=390.0) > 0.0 and h.offset_cmd < -0.29
+  assert _run(ExitHug(), +1, dist=390.0) == 0.0                 # 오른쪽은 전과 같음(350m)
+  t = ExitHug(); t.mode = 2
+  assert _run(t, -1, dist=220.0, v=10.0) > 0.0                  # 톨게이트 직후: 시속 36, 220m에서 처음 떠도 바로
+  r = ExitHug(); r.mode = 2
+  assert _run(r, +1, dist=220.0, v=10.0) == 0.0
+
+
+def test_left_split_follows_left_line():
+  h = ExitHug(); h.mode = 2
+  _run(h, -1, pos=-0.28, dist=150.0)
+  dk = 0.0
+  for k in range(21):                                           # 차로가 3.5 → 5.2m로 서서히 넓어지며 왼쪽 차선에서 멀어짐
+    l, r = _split_lines(1.47 + 0.63 * k / 20, 3.5 + 1.7 * k / 20)
+    dk = h.update(0.05, 22.0, -1, 60.0, True, l, r, (0.9, 0.9))
+  assert h.split and dk > 0.0 and ":Y" in h.log()               # 왼쪽으로
+  assert abs(dk) * 22.0 ** 2 <= 0.3 + 1e-9
+  assert h.update(0.05, 22.0, -1, 20.0, True, l, r, (0.9, 0.9)) > 0.0    # 40m 안쪽에서도 갈라지는 동안은 이어 감
+  assert h.update(0.05, 22.0, -1, 20.0, False, l, r, (0.9, 0.9)) == 0.0  # 핸들 힘·옆 차 → 즉시 0
+
+
+def test_split_needs_normal_lane_first_and_left_only():
+  l, r = _split_lines(2.1, 5.2)
+  for side in (-1, +1):
+    h = ExitHug(); h.mode = 2
+    for _ in range(40):                                         # 처음부터 넓은 곳(톨게이트 광장): 기준으로 삼지 않음
+      assert h.update(0.05, 22.0, side, 150.0, True, l, r, (0.9, 0.9)) == 0.0
+  g = ExitHug(); g.mode = 2
+  _run(g, +1, dist=150.0)
+  assert g.offset_cmd > 0.29
+  g.update(0.05, 22.0, +1, 100.0, True, l, r, (0.9, 0.9))
+  assert not g.split and g.goal == 0.0
+
+
+def test_split_gives_up_when_car_takes_right_branch():
+  h = ExitHug(); h.mode = 2
+  _run(h, -1, pos=-0.28, dist=150.0)
+  for k in range(100):
+    l, r = _split_lines(1.47 + 0.02 * k, 3.5 + 0.03 * k)
+    dk = h.update(0.05, 22.0, -1, 60.0, True, l, r, (0.9, 0.9))
+    assert abs(dk) * 22.0 ** 2 <= 0.3 + 1e-9
+    if h.fault:
+      break
+  assert h.fault and dk == 0.0
+
+
+def test_left_line_jump_to_next_lane_is_not_a_split():
+  """카메라가 왼쪽 차선을 한 차로 바깥 줄로 잘못 잡으면(폭 3.5 → 7.0) 바로 0이고, 그 뒤에도 왼쪽으로 가지 않는다."""
+  for steps in (1, 5, 10):                                      # 한 번에, 또는 0.25~0.5초에 걸쳐 튀는 경우
+    h = ExitHug(); h.mode = 2
+    _run(h, -1, pos=-0.28, dist=200.0)
+    out = []
+    for k in range(80):
+      f = min(1.0, (k + 1) / steps)
+      l, r = _split_lines(1.47 + 3.5 * f, 3.5 + 3.5 * f)
+      out.append(h.update(0.05, 25.0, -1, 150.0, True, l, r, (0.9, 0.9)))
+    assert max(out) <= 0.0 and not h.split
+
+
+def test_split_follow_time_is_capped():
+  h = ExitHug(); h.mode = 2
+  _run(h, -1, pos=-0.28, dist=300.0)
+  n = 0
+  for k in range(400):
+    w = min(5.2, 3.5 + 0.05 * k)
+    l, r = _split_lines(1.47, w)
+    h.update(0.05, 22.0, -1, 100.0, True, l, r, (0.9, 0.9))
+    n += h.split
+  assert 90 <= n <= 101                                         # 5초
+
+
+def test_fault_does_not_carry_to_next_fork():
+  w = ExitHug(); w.mode = 2
+  _run(w, +1, pos=0.0, n=20, dist=60.0)
+  _run(w, +1, pos=-0.20, n=60, dist=60.0)
+  assert w.fault
+  assert _run(w, -1, dist=60.0, pos=0.0) > 0.0 and _run(w, +1, dist=60.0, pos=0.0) < 0.0 and not w.fault   # 쪽이 바로 바뀌어도
+  assert _run(w, +1, dist=300.0) != 0.0                         # 거리가 갑자기 늘어남 = 다음 분기

@@ -2777,6 +2777,7 @@ struct Event {
     navRouteNavd @125 :NavRoute;
     navInstructionCarrot @126 :NavInstruction;
     customReservedRawData1 @154 :Data;
+    customReservedRawData2 @155 :Data;  # K9(12-22): 차선 색·종류 인식 기록(JSON). ssikssik 포크와 같은 번호
 
     # DO change the name of the field and struct
     # DON'T change the ID (e.g. @107)

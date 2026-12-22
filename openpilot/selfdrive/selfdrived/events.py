@@ -1195,18 +1195,19 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       AlertStatus.normal, AlertSize.mid,
       Priority.LOW, VisualAlert.none, AudibleAlert.none, .2),
   },
-  # K9 NOO: 미리 차로 옮기기 2초 전 예고(운전자가 뒤를 확인하고, 원치 않으면 핸들을 잡으면 취소)
+  # K9 NOO: 차로 옮기기 시작과 동시에 알림(기다리지 않음, 원치 않으면 핸들을 반대로 밀면 취소)
+  # K9(12-22 교차검증): PERMANENT여야 오토크루즈를 끈 상태(핸들 보조만)에서도 화면·소리가 나옴. WARNING은 크루즈가 켜졌을 때만 보임
   EventName.k9NooLeft: {
-    ET.WARNING: Alert(
-      "곧 왼쪽으로 차로 변경", "뒤를 확인하세요 · 핸들을 잡으면 취소",
+    ET.PERMANENT: Alert(
+      "왼쪽으로 차로를 옮깁니다", "핸들을 반대로 밀면 취소",
       AlertStatus.userPrompt, AlertSize.mid,
-      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2),
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, .2),
   },
   EventName.k9NooRight: {
-    ET.WARNING: Alert(
-      "곧 오른쪽으로 차로 변경", "뒤를 확인하세요 · 핸들을 잡으면 취소",
+    ET.PERMANENT: Alert(
+      "오른쪽으로 차로를 옮깁니다", "핸들을 반대로 밀면 취소",
       AlertStatus.userPrompt, AlertSize.mid,
-      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2),
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, .2),
   },
   EventName.k9ExitWaitLeft: {
     ET.WARNING: Alert(

@@ -3,8 +3,8 @@
 1) 분기 차선변경 시작 거리 자동 계산: 카메라가 본 도로 끝까지의 거리로 옮겨야 할 차로 수를 세고,
    차로 하나당 12초(이동 약 6초 + 안전 확인 대기)를 잡아 시작 거리를 정한다.
    (티맵의 '현재 차로' 값은 실제 차로와 맞지 않는 것을 2026-12-17 로그에서 확인해 쓰지 않는다.)
-2) 틈 만들기: 진출 차선변경이 옆 차 때문에 기다리는 중이면 속도를 조금 낮춰 옆 차 뒤로 들어갈 틈을 만든다.
-   옆 차로의 차가 나란히 달릴 때만, 정해진 폭과 시간 안에서만 낮춘다."""
+2) 틈 만들기: 미리 차로 옮기기(NOO)나 진출 차선변경이 옆 차 때문에 기다리는 중이면, 레이더로 옆 차로의 틈을 골라 속도를 맞춘다.
+   (12-23 진욱님 "그 아이디어 올려봐") 정해진 폭과 시간 안에서만 낮추고, 설정 속도보다 올리지는 않는다."""
 
 LANE_W = 3.5
 HALF_CAR_AND_MARGIN = 2.8      # 내 차 반폭 + 갓길 최소 폭
@@ -27,40 +27,108 @@ def fork_start_dist(v_ms, lanes):
   return min(MAX_DIST, BASE_DIST + lanes * SEC_PER_LANE * v_ms)
 
 
+def noo_wait(desire_log, side):
+  """desireLog에서 NOO가 그쪽('L'/'R')으로 옮기려다 멈춘 이유. 옆 차 때문이면 'SIDE'·'BSD'·'FRONT', 옮길 수 있으면 'READY', 그 밖은 ''."""
+  try:
+    if " |K9ONC:L" in desire_log and side == 'L':
+      return ""                      # 왼쪽이 마주 오는 차로: 틈을 만들 일이 아님
+    parts = desire_log.split(f" |K9NOO:{side}:", 1)[1].split(" ", 1)[0].split(":")
+    reason = parts[1]
+  except Exception:
+    return ""
+  if "WAIT" in parts or "RDY" in parts:      # 차선변경 대기 중: 옆 차 때문이면 WAIT, 깜빡이 확인 중이면 RDY
+    return "SIDE" if "WAIT" in parts else "READY"
+  return reason if reason in ("SIDE", "BSD", "FRONT") else "READY" if reason in ("OK", "GO", "START") else ""
+
+
 class GapMaker:
-  """진출 차선변경이 옆 차 때문에 대기할 때의 감속 판단. 돌려주는 값: 목표 속도(km/h) 또는 None."""
-  DROP_KPH = 8.0          # 현재 속도에서 낮추는 폭
+  """옮겨야 할 쪽 옆 차로에 차가 있어 기다릴 때, 옆 차로의 틈을 골라 속도를 맞춘다. 돌려주는 값: 속도 상한(km/h) 또는 None.
+
+  - 'pass': 옆 차가 나보다 느려 곧 지나치고 그 앞에 들어갈 틈이 보이면 속도를 줄이지 않고 그대로 지나간다.
+  - 'slow': 그 밖에는 속도를 조금 낮춰 옆 차 뒤 틈으로 들어갈 자리를 만든다. 설정 속도보다 올리는 일은 없다.
+  틈이 나면(READY) 깜빡이 2초 확인이 끝날 때까지 낮춘 속도를 유지한다(다시 빨라져 옆 차를 따라잡지 않게)."""
+  DROP_KPH = 8.0          # 처음 속도에서 낮추는 폭
+  MAX_DROP_KPH = 12.0     # 옆 차가 조금 느릴 때도 이보다 더 낮추지 않음
+  UNDER_KPH = 6.0         # 옆 차보다 이만큼 느리게
   MIN_KPH = 60.0          # 이 속도 아래로는 낮추지 않음
+  RAMP_KPH_S = 1.8        # 상한을 초당 이만큼만 낮춤(0.5m/s², 급히 줄이지 않게)
   WAIT_S = 2.0            # 대기가 이 시간 넘게 이어져야 시작
-  MAX_S = 15.0            # 한 번에 이 시간까지만
+  MAX_S = 20.0            # 한 번에 이 시간까지만(틈이 난 뒤 유지 시간 포함)
+  READY_S = 5.0           # 틈이 난 뒤 유지하는 시간
+  LOST_S = 0.5            # 대기 신호가 이만큼 끊기면 끝
   COOLDOWN_S = 20.0
-  SIDE_REAR, SIDE_FRONT = -12.0, 30.0   # 옆 차가 이 범위(m)에 있으면 '나란히'
-  PACE_MS = 3.0           # 옆 차와의 속도 차가 이보다 작으면 나란히 달리는 것
+  MIN_DIST, MAX_DIST = 150.0, 2000.0    # 분기까지 거리. 2km 밖은 아직 여유가 있어 속도를 건드리지 않음
+  SIDE_REAR = -12.0
+  GAP_M, GAP_T = 25.0, 1.2              # 앞차와 벌릴 간격(차로 변경 간격 확인과 같은 기준)
+  PASS_MS, PASS_S = 1.5, 8.0            # 이만큼 빠르고 이 시간 안에 지나칠 수 있으면 'pass'
+  LEAVE_MS = 2.0                        # 앞쪽 차가 이만큼 더 빠르면 저절로 멀어지므로 기다리기만 함
+  MOVING_MS = 30 / 3.6                  # 이보다 느린 물체는 옆 차로 '달리는 차'로 보지 않음(가드레일·정차)
 
   def __init__(self):
     self.wait_t = 0.0
     self.active_t = 0.0
+    self.ready_t = 0.0
+    self.lost_t = 0.0
     self.cool_t = 0.0
+    self.v0 = 0.0
+    self.goal = 0.0
     self.target = None
     self.state = 'idle'
 
-  def update(self, dt, fork_active, lc_waiting, lc_running, side_objs, v_ego_kph, dist_to_turn):
-    """side_objs: [(dRel, vRel)] 진출 방향 옆 차로의 차."""
+  def _stop(self, state='done'):
+    self.target = None
+    self.wait_t = self.ready_t = self.lost_t = self.active_t = 0.0
+    self.cool_t = self.COOLDOWN_S
+    self.state = state
+    return None
+
+  def choose(self, side_objs, v_ego):
+    """('none'|'pass'|'slow', 기준이 되는 옆 차 속도 m/s 또는 None). side_objs: [(dRel, vRel)]"""
+    need = max(self.GAP_M, v_ego * self.GAP_T)
+    cars = sorted((d, v) for d, v in side_objs if d > self.SIDE_REAR and v_ego + v > self.MOVING_MS)
+    near = [c for c in cars if c[0] < need and not (c[0] >= 0 and c[1] >= self.LEAVE_MS)]   # 앞에서 멀어지는 차는 저절로 비켜 감
+    if not near:
+      return 'none', None
+    ahead = [c for c in cars if c[0] >= need]
+    room = not ahead or ahead[0][0] - near[-1][0] >= 2 * need      # 지나친 뒤 앞·뒤로 벌릴 자리
+    if room and all(v <= -self.PASS_MS and (d + 10.0) / -v <= self.PASS_S for d, v in near):
+      return 'pass', None
+    v_side = v_ego + min(v for _, v in near)
+    if (v_ego - v_side) * 3.6 > self.MAX_DROP_KPH - self.UNDER_KPH or v_side * 3.6 - 3.0 < self.MIN_KPH:
+      return 'pass', None                    # 줄여도 그 차보다 느려지지 못함: 줄이면 옆에 오래 묶이므로 지나가는 쪽
+    return 'slow', v_side
+
+  def update(self, dt, allowed, waiting, ready, lc_running, side_objs, v_ego_kph, dist_to_turn, blind=False):
+    """allowed: 경로가 그쪽·고속 도로·운전자 개입 없음, waiting: 옆 차 때문에 차로 변경 대기, ready: 틈이 나 곧 옮김,
+    side_objs: [(dRel, vRel)] 그쪽 바로 옆 차로의 차, blind: 그쪽 사각지대 경고."""
     self.cool_t = max(0.0, self.cool_t - dt)
-    pacing = any(self.SIDE_REAR < d < self.SIDE_FRONT and abs(v) < self.PACE_MS for d, v in side_objs)
-    ok = fork_active and lc_waiting and not lc_running and pacing and v_ego_kph > self.MIN_KPH + 2 and 150 < dist_to_turn < 1500
+    base = allowed and not lc_running and self.MIN_DIST < dist_to_turn < self.MAX_DIST
+    v_ego = v_ego_kph / 3.6
     if self.target is not None:
       self.active_t += dt
-      if not ok or self.active_t > self.MAX_S:
-        self.target = None
-        self.cool_t = self.COOLDOWN_S
-        self.wait_t = 0.0
-        self.state = 'done'
+      self.ready_t = self.ready_t + dt if ready else 0.0
+      self.lost_t = 0.0 if (waiting or ready) else self.lost_t + dt
+      if not base or self.active_t > self.MAX_S or self.ready_t > self.READY_S or self.lost_t > self.LOST_S:
+        return self._stop()
+      if waiting and self.choose(side_objs, v_ego)[0] == 'pass':
+        return self._stop()                  # 옆 차가 느려져 지나칠 수 있게 됨: 더 줄이지 않음
+      self.target = max(self.goal, self.target - self.RAMP_KPH_S * dt)
       return self.target
-    self.wait_t = self.wait_t + dt if ok else 0.0
-    self.state = 'wait' if ok else 'idle'
-    if ok and self.wait_t >= self.WAIT_S and self.cool_t <= 0.0:
-      self.target = max(self.MIN_KPH, v_ego_kph - self.DROP_KPH)
-      self.active_t = 0.0
+    kind, v_side = self.choose(side_objs, v_ego) if (base and waiting) else ('none', None)
+    if kind == 'none' and base and waiting and blind:
+      kind = 'slow'                          # 앞 레이더에는 없지만 사각지대에 차: 살짝 늦춰 먼저 보냄
+    if kind != 'slow' or v_ego_kph <= self.MIN_KPH + 2:
+      self.wait_t = 0.0
+      self.state = 'pass' if kind == 'pass' else 'idle'
+      return None
+    self.wait_t += dt
+    self.state = 'wait'
+    if self.wait_t >= self.WAIT_S and self.cool_t <= 0.0:
+      goal = v_ego_kph - self.DROP_KPH
+      if v_side is not None:
+        goal = max(v_ego_kph - self.MAX_DROP_KPH, min(goal, v_side * 3.6 - self.UNDER_KPH))
+      self.v0, self.goal = v_ego_kph, max(self.MIN_KPH, goal)
+      self.target = max(self.goal, v_ego_kph - self.RAMP_KPH_S * dt)
+      self.active_t = self.ready_t = self.lost_t = 0.0
       self.state = 'slow'
     return self.target
