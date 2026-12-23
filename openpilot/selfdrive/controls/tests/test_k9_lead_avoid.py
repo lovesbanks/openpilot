@@ -250,3 +250,32 @@ def test_helper_exit_side_and_stale_done():
     step(False)
   step()
   assert not seen[-1].lane_change_done
+
+
+STOPPED = dict(v_ego=80 * KPH, lead_vlead=0.0, lead_drel=100.0, lead_status=True)
+
+
+def test_tunnel_stops_overtake_but_not_stopped_car():
+  j = LeadAvoidJudge(AvoidConfig(mode=4))
+  assert run(j, base(tunnel=True), 20.0) is None and j.ret is None          # 터널 안 새 추월 없음
+  assert run(j, base(**STOPPED, tunnel=True), 3.0) == 'laneLeft' and j.first_reason.startswith('stopped:')
+  j = passing()
+  assert run(j, base(**FAST, tunnel=True), 200.0) is None and j.ret['phase'] == 'passing'   # 복귀는 기다리고 잊지 않음
+  j.cooldown = 0.0
+  assert run(j, base(**STOPPED, tunnel=True), 3.0) and j.first_reason.startswith('stopped:')  # 추월 뒤에도 정지 차량은 피함
+  j = passing()
+  run(j, base(**FAST, tunnel=True), 60.0)
+  assert run(j, base(**FAST), 3.0) == 'laneRight' and j.first_reason.startswith('return:')  # 나오면 돌아감
+
+
+def test_tunnel_entry_drops_waiting_requests():
+  j = LeadAvoidJudge(AvoidConfig(mode=4))
+  assert run(j, base(), 10.0) == 'laneLeft'                                  # 추월 요청이 기다리는 중 터널 진입
+  assert run(j, base(**STOPPED, tunnel=True), 3.0) == 'laneLeft' and j.first_reason.startswith('stopped:')
+  j = passing()
+  assert run(j, base(**FAST), 60.0) == 'laneRight' and j.ret['phase'] == 'returning'
+  j.update(base(**FAST, tunnel=True))
+  assert j.pending is None and j.ret['phase'] == 'passing'
+  j = passing()
+  j.cooldown = 0.0
+  assert sum(bool(j.update(base(**STOPPED, tunnel=True))) for _ in range(int(3.0 / DT))) == 1   # 정지 차량 요청은 거두지 않음(한 번만 냄)

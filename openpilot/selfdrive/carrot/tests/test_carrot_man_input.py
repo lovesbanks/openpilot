@@ -104,3 +104,12 @@ def test_cruise_helper_drops_stale_speed_and_commands_then_recovers():
   sm.recv_time['carrotMan'] = 99.95
   value._update_carrot_man(sm)
   assert value.desiredSpeed == 30
+
+
+def test_k9_stop_cap_zero_is_kept_only_for_k9stop():
+  # K9(12-24 교차검증): 정지 판단의 0이 '제한 없음'으로 버려져 다시 가속하던 것
+  sm = SubMaster(speed=0)
+  sm['carrotMan'].desiredSource = 'k9stop'
+  assert planner()._update_carrot_man(sm, 20.0, 50.0) == (0, False)
+  sm['carrotMan'].desiredSource = 'route'
+  assert planner()._update_carrot_man(sm, 20.0, 50.0) == (50.0, False)

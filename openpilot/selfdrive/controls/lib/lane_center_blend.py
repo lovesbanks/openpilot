@@ -28,6 +28,7 @@ WIDTH_MIN = 2.6
 WIDTH_MAX = 4.2
 KAPPA_MAX = 0.02         # |road curvature| above this (R < 50 m): fade out
 LANE_CHANGE_HOLD_S = 3.0
+OFFSET_HOLD_S = 3.0      # K9: 일부러 치우친 뒤 이 시간 동안 배우지 않음
 E_MAX = 0.6              # no learning when the car is further than this from centre
 JUMP_M = 0.3             # lane-centre jump per model frame
 JUMP_HOLD_S = 2.0
@@ -130,6 +131,16 @@ def load_table(text) -> np.ndarray:
     return np.zeros_like(KNOTS)
 
 
+def k9_offset_active(desire_log) -> bool:
+  """desireLog에 일부러 치우쳐 달리는 기능(화물차 K9TRK, 분기 붙기 K9HUG, 램프 K9RC, 길가 비켜가기 K9EV)이 움직이는 중인지."""
+  for part in str(desire_log or "").split(" |")[1:]:
+    if part.startswith(("K9TRK:", "K9HUG:", "K9RC:")):
+      return True
+    if part.startswith("K9EV:") and ":off" in part and ":off+0.00" not in part and ":off-0.00" not in part:
+      return True
+  return False
+
+
 def dump_table(table: np.ndarray) -> str:
   return json.dumps({"v": MAP_VERSION, "t": [round(float(v), 4) for v in table]})
 
@@ -183,6 +194,7 @@ def recenter_width_delta(ll_x, lll_y, rll_y, v_ego):
 class LaneCenterBlend:
   def __init__(self, table=None):
     self.table = np.zeros_like(KNOTS) if table is None else np.clip(np.array(table, dtype=float), -OFFSET_MAX, OFFSET_MAX)
+    self.offset_t = 0.0
     self.w = 0.0
     self.offset = 0.0
     self.curvature = 0.0
@@ -262,7 +274,10 @@ class LaneCenterBlend:
 
   def update(self, enabled, lane_mode, v_ego, l_prob, r_prob, ll_x, lll_y, rll_y,
              path_t, path_x, path_y, lane_change_active, steering_pressed,
-             recenter_enabled=False, lat_active=True) -> float:
+             recenter_enabled=False, lat_active=True, offset_active=False) -> float:
+    # K9(12-24): offset_active = 일부러 가운데를 벗어나 달리는 중(화물차·길가 차 비켜 가기, 분기 붙기 등).
+    # 그동안과 끝난 뒤 돌아오는 3초는 배우지 않음(그 치우침을 차의 버릇으로 잘못 배움). 이미 배운 보정은 그대로 씀.
+    self.offset_t = OFFSET_HOLD_S if offset_active else max(0.0, self.offset_t - DT_MDL)
     if not enabled and not recenter_enabled:
       self.w = 0.0
       self.offset = 0.0
@@ -412,7 +427,7 @@ class LaneCenterBlend:
       learn_block |= GATE_E_LARGE
     if self.jump_t > 0.0:
       learn_block |= GATE_JUMP
-    learn = output_ok and bool(lat_active) and learn_block == 0 and v_ego >= V_ON and self.avoid_clear_t >= AVOID_CLEAR_S
+    learn = self.offset_t <= 0.0 and output_ok and bool(lat_active) and learn_block == 0 and v_ego >= V_ON and self.avoid_clear_t >= AVOID_CLEAR_S
     self.gates = gates | learn_block
 
     h = knot_weights(self.kappa_road)
@@ -422,7 +437,7 @@ class LaneCenterBlend:
     if learn and abs(self.e) > DEADBAND:
       self.table = np.clip(self.table + h * self.e * DT_MDL / T_I_KNOTS, -OFFSET_MAX, OFFSET_MAX)
 
-    if (gates & ~GATE_AVOID) == 0 and bool(lat_active) and not steering_pressed:
+    if self.offset_t <= 0.0 and (gates & ~GATE_AVOID) == 0 and bool(lat_active) and not steering_pressed:
       t_base = T_BASE_HOLD if avoid_now else T_BASE
       self.r_base = self.r_base + h * (self.r_far_3 - float(h @ self.r_base)) * DT_MDL / t_base
       self.r_base_curve = self.r_base_curve + h * (self.r_far_2 - float(h @ self.r_base_curve)) * DT_MDL / t_base

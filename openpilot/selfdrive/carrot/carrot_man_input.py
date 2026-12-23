@@ -19,4 +19,7 @@ def get_carrot_man(sm):
   if not 0.0 <= age <= CARROT_MAN_TIMEOUT:
     return None
   carrot_man = sm[service]
+  # K9(12-24): 0은 '멈춤'을 정한 k9stop(정지 차량 앞 정지·비켜가기 대기)일 때만 받음. 전에는 0이 '제한 없음'으로 버려져 다시 가속했음
+  if carrot_man.desiredSpeed == 0 and str(getattr(carrot_man, "desiredSource", "")) == "k9stop":
+    return carrot_man
   return carrot_man if 0 < carrot_man.desiredSpeed <= 250 else None

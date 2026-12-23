@@ -28,7 +28,8 @@ def test_starts_only_on_k9_when_enabled():
 
 
 def test_result_is_not_used_for_driving_yet():
-  for path in ('openpilot/selfdrive/controls/lib/desire_helper.py', 'openpilot/selfdrive/modeld/modeld.py',
+  # 12-23부터 modeld가 색을 받아 '80 국도 추월 판단 기록'(K9OC)에만 씀. 차가 움직이지 않는 것은 test_k9_color_road가 확인
+  for path in ('openpilot/selfdrive/controls/lib/desire_helper.py',
                'openpilot/selfdrive/car/card.py', 'openpilot/selfdrive/controls/controlsd.py'):
     assert 'customReservedRawData2' not in open(os.path.join(ROOT, path), encoding='utf-8').read(), path
 

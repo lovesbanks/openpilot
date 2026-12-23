@@ -35,7 +35,7 @@ def seg_pass(path):
   lists = collections.defaultdict(list)
   cs = cc = lp = None; prev_lat = False; prev_f = False; prev_lc = None
   curve = None; exit_watch = 0.0; t_last = None
-  noo_start_t = None; noo_lc_watch = 0.0
+  noo_start_t = None; noo_lc_watch = 0.0; oc_go_t = -99.0
   for w, e in K.events(path):
     t = e.logMonoTime * 1e-9
     if w == 'initData':
@@ -63,6 +63,11 @@ def seg_pass(path):
       lc = str(m.meta.laneChangeState)
       # NOO(분기 전 미리 차로 옮기기): desireLog의 K9NOO:<L|R>:<남은거리>:<사유>
       for part in str(_g(m.meta, 'desireLog', '') or '').split(' |')[1:]:
+        if part.startswith('K9OC:'):   # 80 국도 추월 판단 기록(차선 색): 상태별 주기 수, GO = 켜져 있었다면 추월했을 순간
+          f = part.split(':')
+          r['oc_' + f[1]] += 1
+          if 'GO' in f and t - oc_go_t > 5.0: r['oc_go'] += 1; lists['oc_go_t'].append(round(t, 1))
+          if 'GO' in f: oc_go_t = t
         if part.startswith('K9NOO:'):
           f = part.split(':')
           if len(f) >= 4:
@@ -159,6 +164,8 @@ def build(route, segs, turns):
     'NOO 시작(회)·시작 거리(m)': (C['noo_START'], sorted(L['noo_start_m'], reverse=True)[:10]),
     'NOO 시작 뒤 3초 안 실제 차선변경': C['noo_lc'], 'NOO 차선변경 중 운전자 핸들 개입': C['noo_hand'],
     'NOO 판단 프레임(사유별)': {k[4:]: v for k, v in sorted(C.items()) if k.startswith('noo_') and k[4:].isupper()},
+    '80 국도 추월 후보(기록만, 회)·시각(초)': (C['oc_go'], L['oc_go_t'][:10]),
+    '80 국도 차선 색 판단 시간(초)': {k[3:]: round(v * 0.05, 1) for k, v in sorted(C.items()) if k.startswith('oc_') and k != 'oc_go'},
     '나들목 기억 수(시작→끝)': (_count_exit(first['exitmem']), _count_exit(last['exitmem'])),
     '커브 학습 자료(시작→끝)': (_count_curve(first['curvelearn']), _count_curve(last['curvelearn'])),
     '최고 온도': max(s['c'].get('tmax', 0) for s in segs), '최고 CPU(%)': max(s['c'].get('cpu', 0) for s in segs),
@@ -176,6 +183,7 @@ def to_md(o):
   lines += ['', '- 숫자는 이전 주행과 비교용. 지난 로그 재생 결과가 아니라 실제 주행 기록에서 잰 값.',
             '- 커브 안쪽 붙기: 차로 중앙에서 커브 안쪽으로 치우친 거리. 차선 중앙 보정이 잘 되면 0에 가까워져야 함.',
             '- NOO 사유: GO 예고, START 시작, COOL 다음 차로 대기, NEAR 분기 150m 안, LC 차선변경 중, HAND 운전자 핸들·깜빡이, SOLID 실선, NOLINE 옆 차로 바깥 줄 못 봄, NOLANE 옆 차로 없음, BSD 후측방, SIDE 옆 물체, FRONT 옆 차로 앞 간격 부족.',
+            '- 80 국도 차선 색: OK 추월해도 되는 도로로 인정, W 세는 중(12초), X 교차로 앞, Y 노란 선, S 실선, N 못 읽음, V 느림, L 차로 변경, O 마주 오는 차.',
             '- 감속 중 악셀 끼어듦: 차가 커브에서 감속하려 할 때 운전자가 악셀을 밟은 커브 수(커브 감속이 과하다는 신호).']
   return '\n'.join(lines)
 
@@ -190,18 +198,22 @@ def main():
     print('로그 없음'); return
   route = a.only or routes[-1]
   fs = [f for f in files if K.seg_name(f).startswith(route)]
-  segs, turns = [], []
+  segs, turns, cmp = [], [], []
   for f in fs:
     try:
       segs.append(seg_pass(f)); turns.append(K.cmd_turns(f, a))
     except Exception as x:
       print('읽기 실패', K.seg_name(f), type(x).__name__, str(x)[:80])
+    try:
+      cmp.append(K.cmd_compare(f, a))
+    except Exception as x:
+      print('운전 비교 실패', K.seg_name(f), type(x).__name__, str(x)[:80])
   if not segs:
     print('읽은 구간 없음'); return
   o = build(route, segs, turns)
   d = os.path.join(K.OUT, 'check'); os.makedirs(d, exist_ok=True)
   json.dump(o, open(os.path.join(d, route + '.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1, default=str)
-  md = to_md(o)
+  md = to_md(o) + '\n\n## 콤마와 내 운전 비교\n' + '\n'.join(K.compare_lines(cmp))
   open(os.path.join(d, route + '.md'), 'w', encoding='utf-8').write(md)
   print(md); print(f'\n저장: {d}/{route}.md')
 

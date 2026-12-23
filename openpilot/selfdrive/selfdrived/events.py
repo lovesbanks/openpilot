@@ -1209,6 +1209,20 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       AlertStatus.userPrompt, AlertSize.mid,
       Priority.MID, VisualAlert.none, AudibleAlert.prompt, .2),
   },
+  # K9(12-23) 합류: 본선 차로가 열림. 뒤차는 진욱님이 거울로 확인하고 핸들을 살짝 밀어야 옮김
+  EventName.k9MergeLeft: {
+    ET.PERMANENT: Alert(
+      "왼쪽으로 합류할까요?", "뒤차를 확인하고 핸들을 왼쪽으로 살짝 미세요",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, .2),
+  },
+  # K9(12-24) 카메라가 내 차로 양쪽 선을 모두 놓침(2초 넘게)
+  EventName.k9CamPoor: {
+    ET.PERMANENT: Alert(
+      "차선이 잘 안 보입니다", "핸들을 잡아 주세요",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, .2),
+  },
   EventName.k9ExitWaitLeft: {
     ET.WARNING: Alert(
       "왼쪽 이동 준비 중", "차로가 열리고 안전하면 자동으로 이동합니다",

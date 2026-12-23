@@ -323,7 +323,19 @@ class VCruiseCarrot:
           cruiseSpeed1 = self.nRoadLimitSpeed + self.autoRoadSpeedLimitOffset
       self._cruise_speed_table = [cruiseSpeed1, cruiseSpeed2, cruiseSpeed3, cruiseSpeed4, cruiseSpeed5]
 
+  def _update_k9_merge(self, sm):
+    self.k9_merge_on = ""
+    try:
+      log = sm['modelV2'].meta.desireLog if sm.alive['modelV2'] and sm['carControl'].enabled else ""   # 속도 제어가 켜져 있을 때만
+      if " |K9MG:" in log:
+        part = log.split(" |K9MG:", 1)[1].split(" |", 1)[0]
+        if ":SPD" in part:
+          self.k9_merge_on = part.split(":", 1)[0]     # OPEN / HOLD
+    except Exception:
+      pass
+
   def _update_carrot_man(self, sm):
+    self._update_k9_merge(sm)
     carrot_man = get_carrot_man(sm)
     if carrot_man is not None:
       self.nRoadLimitSpeed = carrot_man.nRoadLimitSpeed
@@ -1082,7 +1094,27 @@ class VCruiseCarrot:
     elif self._brake_pressed_count > 0:
       self._pause_auto_speed_up = True
 
-    return self._auto_speed_up(v_cruise_kph)
+    return self._k9_merge_speed(self._auto_speed_up(v_cruise_kph))
+
+  def _k9_merge_speed(self, v_cruise_kph):
+    """K9(12-23) 고속도로 합류: 본선 차로가 열려 있는 동안 설정 속도를 80까지 천천히(초당 8km/h) 올림. 브레이크·감속 버튼을 쓰면 안 올림.
+    옮기지 않고 끝났는데 설정 속도가 우리가 올린 값 그대로면 원래 값으로 되돌림(램프가 계속되는 곳)."""
+    raised = getattr(self, "_k9_mg_set", None)
+    on = getattr(self, "k9_merge_on", "")
+    if on and not self._pause_auto_speed_up:
+      if v_cruise_kph < 80.0 and (raised is None or abs(v_cruise_kph - raised) < 0.5):
+        if raised is None:
+          self._k9_mg_old = v_cruise_kph
+        v_cruise_kph = self._k9_mg_set = min(80.0, v_cruise_kph + 8.0 * 0.01)
+      self._k9_mg_moved = on == "HOLD"
+    elif raised is not None:
+      if not getattr(self, "_k9_mg_moved", False):
+        if abs(v_cruise_kph - raised) < 0.5:
+          v_cruise_kph = min(v_cruise_kph, self._k9_mg_old)
+        if abs(getattr(self, "_v_cruise_kph_at_brake", 0) - raised) < 0.5:   # 브레이크 때 저장된 값도(다시 켤 때 올린 속도로 가지 않게)
+          self._v_cruise_kph_at_brake = min(self._v_cruise_kph_at_brake, self._k9_mg_old)
+      self._k9_mg_set, self._k9_mg_moved = None, False
+    return v_cruise_kph
 
   def _prepare_brake_gas(self, CS, CC):
     if CS.gasPressed:

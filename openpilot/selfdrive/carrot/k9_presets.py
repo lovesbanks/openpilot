@@ -186,6 +186,37 @@ PRESETS = [
   (28, {
     "K9AtcGapMode": 2,
   }),
+  # 29: 2026-12-23 진욱님 "첫번째 마지막꺼 올려": 교차로 기억 적용, 고속도로 합류(깜빡이·속도는 차가, 옮기기는 핸들을 살짝 밀면)
+  (29, {
+    "K9TurnMemMode": 2,
+    "K9MergeMode": 2,
+  }),
+  # 30: 2026-12-23 진욱님 "내가 패스한 거 말고 나머지 올려라": 커브·정지선·터널·톨게이트 기억, 내리막, 끼어들기, 정체 꼬리, 출발 반응,
+  #     화물차 옆 비켜 가기, 램프 가운데 잡기 기억
+  (30, {
+    "K9CurveMemMode": 2,
+    "K9StopMemMode": 2,
+    "K9TunnelMode": 2,
+    "K9TollMode": 2,
+    "K9DownhillMode": 2,
+    "K9CutInMode": 2,
+    "K9JamMode": 2,
+    "K9FastStart": 2,
+    "K9TruckShift": 2,
+    "K9RampMemMode": 2,
+  }),
+  # 31: 2026-12-24 진욱님: 고속도로는 카메라+티맵, 일반 도로는 카메라만으로 커브 감속("자동으로 변경")
+  #    고속도로 출구는 커브 전에 80까지 줄이고 램프는 굽은 만큼 80~70으로(출구 앞 속도 70 → 80, 램프 최저 68은 그대로)
+  (31, {
+    "K9TurnSpeedAuto": 1,
+    "AutoTurnControlHighwaySpeed": 80,
+  }),
+  # 32: 2026-12-24 진욱님 "다 만들어": 시내 회전 차로 미리 가기, 카메라가 차선을 놓치면 알림, 합류 차 비켜 주기
+  (32, {
+    "K9TurnLaneMode": 2,
+    "K9CamPoorMode": 2,
+    "K9MergeYieldMode": 2,
+  }),
 ]
 
 

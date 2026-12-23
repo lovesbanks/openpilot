@@ -1,0 +1,390 @@
+"""K9 길 기억(12-23 진욱님, 외부 의존성 없음): 커브 속도 · 정지선 · 터널 · 톨게이트.
+
+진욱님이 직접 지나간 곳을 GPS로 저장해 두고 다음에 같은 곳에 오기 전에 미리 준비한다. 속도 쪽은 '더 줄이기'만 하고 올리지 않는다.
+- 커브(C): 반경 400m 안쪽 커브를 진욱님이 속도를 정해(악셀·브레이크·크루즈 꺼짐) 돌면 그 속도를 저장. 다음부터 그 커브 앞에서 그 속도까지 미리 줄임.
+  앞차에 막혀 느렸던 통과와 교차로 회전은 배우지 않음.
+  커브까지 온 길 위의 점(300m쯤 앞)을 같이 저장하고, 그 점을 15m 안으로 지날 때만 달린 거리로 커브를 셈(나란한 옆 길에서 줄지 않게).
+  고속도로에서는 본선 커브(제한 80 이상이고 앞뒤 2km에 분기 없음)와 램프 커브(그 분기의 왼쪽·오른쪽)를 나누고, 어느 쪽인지 모르면 배우지 않음.
+  램프는 티맵이 같은 쪽 분기로 가라고 할 때만 씀. 커브 자리에 왔는데 길이 굽지 않으면 바로 풂.
+- 정지선(S): 빨간불에 맨 앞으로 선 자리. 다음에 200m 앞부터 초록불이 아니면 더 빨라지지 않고, 카메라가 빨간불을 보면 바로 그 자리에 맞춰 줄이기 시작.
+  불 색을 모르는데 세우지는 않음. 마지막에 멈추는 것은 원래 기능이 함.
+- 터널(T): 티맵의 터널 안내와 '가상 위치'(터널 안에서 GPS가 끊기면 티맵이 켜는 표시)로 시작·길이를 저장. 터널 안과 100m 앞에서는 자동 추월·미리 옮기기를 하지 않음.
+- 톨게이트(G): 진욱님이 지나간 속도를 저장(시속 30~80). 다음에 그 속도까지 미리 줄임.
+저장: 곳마다 숫자 몇 개, 종류마다 한도가 있고 넘으면 가장 오래 안 간 곳부터 지움. 가까운 곳 찾기는 1초에 한 번, 저장은 20초에 한 번까지."""
+import json
+import math
+
+LIMITS = {"C": 300, "S": 200, "T": 60, "G": 60}
+KPH = 1 / 3.6
+CURVE_ON, CURVE_OFF = 1 / 400, 1 / 500
+CURVE_MIN_S, CURVE_MIN_LAT = 2.0, 1.0      # 이보다 짧거나 옆 힘이 작은(완만한) 커브는 저장하지 않음
+CURVE_AHEAD_M, DECEL = 300.0, 0.8         # 커브 앞 이만큼에서 시작
+OFF_PATH_M, FORK_MATCH_M = 45.0, 150.0      # GPS가 늦게 따라오는 만큼(로그 30m) 여유
+ANCHOR_M = 15.0                            # 저장한 점을 이 거리 안으로 지나야 같은 길
+SIDE_M = 15.0                              # 정지선·터널이 내 진행 방향에서 옆으로 벗어난 한도
+STOP_AHEAD_M, STOP_DECEL, STOP_MARGIN_M = 200.0, 1.0, 8.0
+TUNNEL_BEFORE_M, TUNNEL_AFTER_M, TUNNEL_VG_HOLD = 100.0, 30.0, 3.5
+FORK_NEAR_M = 1200.0                       # 분기를 지난 뒤 이 거리 안에서 시작한 커브는 '램프 커브'
+NONE = 250.0
+
+
+def dist_m(lat1, lon1, lat2, lon2):
+  dy = (lat2 - lat1) * 111320.0
+  dx = (lon2 - lon1) * 111320.0 * math.cos(math.radians((lat1 + lat2) * 0.5))
+  return math.hypot(dx, dy)
+
+
+def bearing_deg(lat1, lon1, lat2, lon2):
+  dx = (lon2 - lon1) * math.cos(math.radians((lat1 + lat2) * 0.5))
+  return math.degrees(math.atan2(dx, lat2 - lat1)) % 360.0
+
+
+def hdg_diff(a, b):
+  return abs((a - b + 180.0) % 360.0 - 180.0)
+
+
+def gps_ok(lat, lon):
+  return math.isfinite(lat) and math.isfinite(lon) and abs(lat) > 1.0 and abs(lon) > 1.0
+
+
+def approach_kph(v_target, dist, decel):
+  """dist 앞에서 v_target(m/s)이 되도록 지금 낼 수 있는 속도(km/h)."""
+  return math.sqrt(v_target * v_target + 2.0 * decel * max(0.0, dist)) * 3.6
+
+
+class RoadMemory:
+  def __init__(self, data=""):
+    self.p = {k: [] for k in LIMITS}        # 한 곳 = [위도, 경도, 방향, 값, 순서, 표시, 거리]. C는 위치가 '앞쪽 점', 거리가 커브까지, 표시 0 일반 1 고속도로 본선 3 왼쪽·4 오른쪽 램프.
+                                            # C는 뒤에 커브 시작 위도, 경도, 분기점에서 커브까지 거리(램프만), 커브 길이 넷이 더 붙음
+    self.q = 0
+    self.dirty = False
+    self.save_t = 0.0
+    self.near = {k: [] for k in LIMITS}
+    self.near_t = 1e9
+    self.state = ""                         # 로그용
+    self.learned = ""
+    self.learned_t = 0.0
+    self.tunnel = False
+    self.pos = None                         # 마지막으로 믿은 위치
+    self.curve = None                       # 배우는 중인 커브
+    self.caps = []                          # 다가가는 중·지나는 중인 커브들 [곳, 남은 거리, 굽은 것을 봤나, 풀린 시간]
+    self.trail = []                         # 최근에 지나온 점 [달린 거리, 위도, 경도, 방향], 20m마다
+    self.odo = 0.0
+    self.skip = {}                          # 방금 지난 곳은 잠시 다시 쓰지 않음
+    self.fork_m = 1e9                       # 분기를 지난 뒤 달린 거리
+    self.fork_last = None
+    self.fork_side = 0
+    self.stop_t = 0.0
+    self.stop_red_t = 99.0
+    self.stop_v_t = 99.0                    # 시속 20 넘게 달린 뒤 지난 시간
+    self.stop_done = False
+    self.hold = None                        # 초록불이 아닐 때 붙잡은 속도 (곳, 속도, 지난 시간)
+    self.vg_t = 99.0
+    self.tun = None                         # 배우는 중인 터널 (위도, 경도, 방향, 달린 거리)
+    self.tun_mem = None                     # 기억으로 막는 중 (남은 거리)
+    self.toll = None                        # 톨게이트까지 남은 거리(추정)
+    self.toll_age = 0.0
+    self._load(data)
+
+  # ---- 저장 ----
+  def _load(self, data):
+    try:
+      raw = json.loads(data) if data else {}
+    except Exception:
+      return
+    if not isinstance(raw, dict):
+      return
+    for k, n in LIMITS.items():
+      for e in raw.get(k, []) if isinstance(raw.get(k, []), list) else []:
+        try:
+          v = [float(e[0]), float(e[1]), float(e[2]) % 360.0, float(e[3]), int(e[4]), int(e[5]), float(e[6])] + ([float(e[7]), float(e[8]), float(e[9]), float(e[10])] if k == "C" else [])
+          if gps_ok(v[0], v[1]) and all(math.isfinite(x) for x in v) and 0.0 <= v[3] <= 20000.0 and 0.0 <= v[6] <= 400.0:
+            self.p[k].append(v)
+            self.q = max(self.q, v[4])
+        except Exception:
+          continue
+      self.p[k] = sorted(self.p[k], key=lambda x: x[4])[-n:]
+
+  def dumps(self):
+    return json.dumps({k: [[round(e[0], 5), round(e[1], 5), round(e[2]), round(e[3], 1), e[4], e[5], round(e[6])] + ([round(e[7], 5), round(e[8], 5), round(e[9]), round(e[10])] if k == "C" else []) for e in v]
+                       for k, v in self.p.items()}, separators=(",", ":"))
+
+  def _store(self, kind, lat, lon, hdg, val, flag, same_m, note, ahead=0.0, extra=()):
+    best, bd = None, same_m
+    for e in self.p[kind]:
+      if e[5] == flag and abs(e[6] - ahead) < 60.0 and (not extra or dist_m(extra[0], extra[1], e[7], e[8]) < 60.0) and hdg_diff(e[2], hdg) < 40.0:
+        d = dist_m(lat, lon, e[0], e[1])
+        if d < bd:
+          best, bd = e, d
+    self.q += 1
+    if best is None:
+      self.p[kind].append([lat, lon, hdg % 360.0, val, self.q, flag, ahead, *extra])
+      if len(self.p[kind]) > LIMITS[kind]:
+        self.p[kind].remove(min(self.p[kind], key=lambda x: x[4]))
+    else:
+      best[3] = 0.5 * best[3] + 0.5 * val
+      best[7:] = extra
+      best[4] = self.q
+    if kind == "C":
+      self.skip[id(best if best is not None else self.p[kind][-1])] = 30.0   # 방금 지난 커브로 바로 다시 줄이지 않게
+    self.dirty = True
+    self.near_t = 1e9
+    self.learned, self.learned_t = note, 2.0
+
+  def save_due(self):
+    """저장할 때가 됐으면 True(20초에 한 번까지)."""
+    if self.dirty and self.save_t >= 20.0:
+      self.dirty, self.save_t = False, 0.0
+      return True
+    return False
+
+  # ---- 한 주기 ----
+  def update(self, dt, x):
+    """x: 값 모음(carrot_serv가 만듦). 돌려주는 값: (속도 상한 km/h, 까닭)."""
+    dt = min(0.5, max(0.0, dt))
+    self.save_t += dt
+    self.near_t += dt
+    self.learned_t = max(0.0, self.learned_t - dt)
+    for k in list(self.skip):
+      self.skip[k] -= dt
+      if self.skip[k] <= 0.0:
+        del self.skip[k]
+    self._fork(dt, x)
+    ok = gps_ok(x["lat"], x["lon"])
+    self.odo += x["v"] * dt
+    t = self.trail
+    if ok and t and dist_m(t[-1][1], t[-1][2], x["lat"], x["lon"]) > self.odo - t[-1][0] + 60.0:
+      t.clear()                             # 위치가 튐: 지나온 길을 믿지 않음
+    if ok and (not t or self.odo - t[-1][0] >= 20.0):
+      t.append((self.odo, x["lat"], x["lon"], x["hdg"]))
+      del t[:-25]
+    self.state = ""
+    self._tunnel(dt, x, ok)
+    if not ok:
+      self.curve = self.hold = None
+      self.caps = []
+      return NONE, ""
+    if self.near_t >= 1.0:
+      self.near_t = 0.0
+      r = {"C": 60.0, "S": STOP_AHEAD_M, "T": 250.0, "G": 600.0}
+      self.near = {k: [e for e in v if abs(e[0] - x["lat"]) < 0.01 and dist_m(x["lat"], x["lon"], e[0], e[1]) < r[k] + 60.0]
+                   for k, v in self.p.items()}
+    best = (NONE, "")
+    for fn, mode in ((self._curve, x["m_curve"]), (self._stop, x["m_stop"]), (self._toll, x["m_toll"])):
+      if mode > 0:
+        cap, why = fn(dt, x)
+        if cap < NONE and why:
+          self.state += ("/" if self.state else "") + f"{why}{cap:.0f}"
+        if mode >= 2 and cap < best[0]:
+          best = (cap, why)
+    return best
+
+  def _fork(self, dt, x):
+    """분기(3 왼쪽, 4 오른쪽)를 지난 뒤 달린 거리."""
+    self.fork_m = min(1e9, self.fork_m + x["v"] * dt)
+    cur = (x["turn"], x["turn_d"]) if x["turn"] in (3, 4) else None
+    last = self.fork_last
+    if last is not None and last[1] < 80.0 and (cur is None or cur[0] != last[0] or cur[1] > last[1] + 100.0 or cur[1] <= 0.0):
+      self.fork_m, self.fork_side = 0.0, last[0]
+    self.fork_last = cur if cur is not None and cur[1] > 0.0 else None
+
+  def _ahead(self, e, x, max_d, side_m=SIDE_M):
+    """앞에 있고 옆으로 side_m 넘게 벗어나지 않은 곳이면 거리, 아니면 None."""
+    d = dist_m(x["lat"], x["lon"], e[0], e[1])
+    if d > max_d or hdg_diff(e[2], x["hdg"]) > 40.0:
+      return None
+    b = math.radians(bearing_deg(x["lat"], x["lon"], e[0], e[1]) - x["hdg"])
+    if abs(d * math.sin(b)) > side_m or d * math.cos(b) < -5.0:
+      return None
+    return d
+
+  # ---- 커브 ----
+  def _road_flag(self, x):
+    """지금 길 종류: 0 일반, 1 고속도로 본선, 3 왼쪽 램프, 4 오른쪽 램프, None 모름(배우지 않음)."""
+    if not x["highway"]:
+      return 0
+    near = x["turn"] in (3, 4) and 0.0 < x["turn_d"]
+    if near and x["turn_d"] < 400.0:
+      return x["turn"]                      # 분기점 바로 앞에서 이미 굽기 시작
+    if self.fork_m < FORK_NEAR_M:
+      return self.fork_side
+    if x["limit"] >= 80 and self.fork_m > 2000.0 and not (near and x["turn_d"] < 2000.0):
+      return 1
+    return None
+
+  def _going(self, e, x, rest):
+    """이 커브로 가는 길인지(처음 잡을 때만 봄). rest: 커브까지 남은 거리."""
+    f = e[5]
+    if f == 0:
+      return not x["highway"]
+    if not x["highway"]:
+      return False
+    if f == 1:                              # 본선인데 제한속도의 70%도 안 되는 값은 잘못 배운 것으로 봄
+      return x["limit"] <= 0 or e[3] >= 0.7 * x["limit"]
+    # 램프: 같은 쪽 분기이고, 분기점에서 커브까지 거리도 배운 때와 맞아야 함(앞뒤의 다른 나들목이 아님). 티맵 거리는 띄엄띄엄 바뀌어 넉넉히
+    if x["turn"] == f and x["turn_d"] > 0.0 and abs(rest - x["turn_d"] - e[9]) < FORK_MATCH_M:
+      return True
+    return self.fork_side == f and self.fork_m < FORK_NEAR_M and abs(self.fork_m + rest - e[9]) < FORK_MATCH_M
+
+  def _curve(self, dt, x):
+    self._curve_learn(dt, x)
+    armed = [c[0] for c in self.caps]
+    for e in self.near["C"]:                # 커브 앞쪽 점을 지나는 순간부터 달린 거리로 셈. 이어진 커브는 함께 셈
+      if (id(e) not in self.skip and not any(e is a for a in armed) and hdg_diff(e[2], x["hdg"]) < 30.0 and
+          dist_m(x["lat"], x["lon"], e[0], e[1]) < ANCHOR_M and self._going(e, x, e[6])):
+        self.caps.append([e, e[6] + dist_m(x["lat"], x["lon"], e[0], e[1]), False, 0.0])   # 점에 닿기 조금 전에 잡힘
+    a = min(1.1, max(0.5, DECEL + 5.0 * math.sin(math.radians(x["grade"]))))   # 내리막은 더 일찍, 오르막은 더 늦게
+    late = -max(30.0, 1.2 * x["v"])         # 커브 자리를 이만큼 지나도록 길이 굽지 않으면 다른 길
+    best, keep = NONE, []
+    for c in self.caps:
+      e = c[0]
+      c[1] -= x["v"] * dt
+      if c[1] < 60.0 and x["k"] > CURVE_ON:
+        c[2], c[3] = True, 0.0
+      elif c[2] and x["k"] < 1 / 600:
+        c[3] += dt
+      # 남은 거리로는 커브 시작점에 닿을 수 없으면 도중에 다른 길로 간 것(교차로 직진, 나들목 지나침)
+      off = c[1] > 0.0 and dist_m(x["lat"], x["lon"], e[7], e[8]) > c[1] + OFF_PATH_M
+      other = e[5] >= 3 and c[1] > 0.0 and x["turn"] in (3, 4) and x["turn"] != e[5] and 0.0 < x["turn_d"] < c[1] + 400.0
+      if off or other or (c[2] and c[3] >= 1.0 and c[1] < 0.0) or (not c[2] and c[1] < late) or c[1] < -e[10] - 20.0:   # 배운 커브 길이를 지나면 끝(이어진 다음 커브까지 끌고 가지 않음)
+        self.skip[id(e)] = 30.0
+        continue
+      keep.append(c)
+      best = min(best, approach_kph(e[3] * KPH, c[1] - 15.0 - 0.7 * x["v"], a))
+    self.caps = keep
+    return best, "C" if keep else ""
+
+  def _curve_learn(self, dt, x):
+    c, k = self.curve, x["k"]
+    turning = x["turn"] in (1, 2) and abs(x["turn_d"]) < 80.0        # 교차로 회전은 따로 배움
+    if c is None:
+      if k > CURVE_ON and x["v"] > 30 * KPH and not turning:
+        back = next((t for t in self.trail if self.odo - t[0] <= CURVE_AHEAD_M), None)     # 300m 안에서 가장 먼 지나온 점
+        self.curve = {"at": back, "ahead": self.odo - back[0] if back else 0.0, "flag": self._road_flag(x), "lim": x["limit"],
+                      "lat": x["lat"], "lon": x["lon"], "fd": -x["turn_d"] if x["turn"] in (3, 4) and 0.0 < x["turn_d"] < 400.0 else self.fork_m, "s": x["k_sign"], "t": 0.0, "drv": 0.0, "lead": 0.0, "pk": 0.0, "vk": 0.0, "lat_a": 0.0, "off": 0.0, "touch": 0.0, "len": 0.0, "gap": 0.0}
+      return
+    c["lim"] = min(c["lim"], x["limit"])    # 램프 제한속도는 늦게 바뀌므로 커브 동안의 가장 낮은 값
+    if turning or x["v"] < 20 * KPH or x["angle"] > 120.0:
+      self.curve = None
+      return
+    same = k > CURVE_OFF and x["k_sign"] == c["s"]
+    if same:
+      c["t"] += dt
+      c["len"] += x["v"] * dt + c["gap"]
+      c["gap"] = 0.0
+      c["off"] = 0.0
+      hand = x["gas"] or x["brake"] or not x["cruise"]
+      c["drv"] += dt if hand else 0.0
+      c["touch"] += dt if (x["gas"] or x["brake"]) else 0.0
+      c["lead"] += dt if x["lead_d"] is not None and x["lead_d"] < 2.5 * x["v"] else 0.0
+      c["lat_a"] = max(c["lat_a"], x["v"] * x["v"] * k)
+      if k > c["pk"]:
+        c["pk"], c["vk"] = k, x["v"]
+      return
+    c["off"] += dt
+    c["gap"] += x["v"] * dt
+    if c["off"] < 0.5 and x["k_sign"] == c["s"]:
+      return
+    self.curve = None
+    if (c["t"] >= CURVE_MIN_S and c["lat_a"] >= CURVE_MIN_LAT and c["lead"] <= 0.3 * c["t"] and c["flag"] is not None and c["at"] is not None and
+        c["ahead"] >= 60.0 and (c["drv"] >= 0.7 * c["t"] or c["touch"] >= 0.5) and c["vk"] >= 30 * KPH):
+      if c["flag"] == 1 and c["lim"] < 80:
+        return                              # 본선인 줄 알았는데 램프였음
+      _, lat, lon, hdg = c["at"]
+      self._store("C", lat, lon, hdg, round(c["vk"] * 3.6, 1), c["flag"], 30.0, f"C{c['vk'] * 3.6:.0f}", c["ahead"],
+                  (c["lat"], c["lon"], min(5000.0, c["fd"]) if c["flag"] >= 3 else 0.0, min(1500.0, c["len"])))
+
+  # ---- 정지선 ----
+  def _stop(self, dt, x):
+    red, green = x["light"] == 1, x["light"] == 2
+    self.stop_red_t = 0.0 if red else self.stop_red_t + dt
+    self.stop_v_t = 0.0 if x["v"] > 20 * KPH else self.stop_v_t + dt
+    if x["v"] < 0.1:
+      self.stop_t += dt
+      front = x["lead_d"] is None or x["lead_d"] > 12.0
+      if (self.stop_t >= 3.0 and not self.stop_done and front and self.stop_red_t < 3.0 and self.stop_v_t < 40.0 and not x["highway"]):
+        self.stop_done = True
+        self._store("S", x["lat"], x["lon"], x["hdg"], 1.0, 0, 25.0, "S")
+      self.hold = None
+      return NONE, ""
+    self.stop_t = 0.0
+    if x["v"] > 10 * KPH:
+      self.stop_done = False
+    if x["highway"] or x["v"] < 10 * KPH or green:
+      self.hold = None
+      return NONE, ""
+    near = [(d, e) for d, e in ((self._ahead(e, x, STOP_AHEAD_M), e) for e in self.near["S"]) if d is not None and d > 10.0]
+    if not near:
+      self.hold = None
+      return NONE, ""
+    d, e = min(near, key=lambda q: q[0])
+    if red:
+      return max(20.0, approach_kph(0.0, d - STOP_MARGIN_M, STOP_DECEL)), "S"
+    if self.hold is None or self.hold[0] is not e:
+      self.hold = [e, max(40.0, x["v"] * 3.6 + 2.0), 0.0]
+    self.hold[2] += dt
+    return (self.hold[1], "s") if self.hold[2] <= 20.0 else (NONE, "")
+
+  # ---- 터널 ----
+  def _tunnel(self, dt, x, ok):
+    if x["m_tunnel"] <= 0:
+      self.tunnel, self.tun, self.tun_mem = False, None, None
+      return
+    step = x["v"] * dt
+    self.vg_t = 0.0 if x["virtual_gps"] else self.vg_t + dt
+    inside = self.vg_t < TUNNEL_VG_HOLD and x["v"] > 20 * KPH
+    near_nav = x["tunnel_d"] is not None and 0.0 <= x["tunnel_d"] < TUNNEL_BEFORE_M
+    if inside and self.tun is None and ok:
+      self.tun = [x["lat"], x["lon"], x["hdg"], 0.0]
+    if self.tun is not None:
+      self.tun[3] += step
+      if not inside:
+        t, self.tun = self.tun, None
+        if t[3] > 150.0 and x["v"] > 30 * KPH and t[3] < 15000.0:
+          self._store("T", t[0], t[1], t[2], t[3], 0, 150.0, f"T{t[3]:.0f}")
+    if self.tun_mem is not None:
+      self.tun_mem -= step
+      if self.tun_mem <= 0.0 or x["v"] < 0.1 * KPH and not inside:
+        self.tun_mem = None
+    elif ok:
+      for e in self.near["T"]:
+        d = self._ahead(e, x, TUNNEL_BEFORE_M)
+        if d is not None:
+          self.tun_mem = d + e[3] + TUNNEL_AFTER_M
+          break
+    self.tunnel = bool(inside or near_nav or self.tun_mem is not None)
+    if self.tunnel:
+      self.state = "T"
+
+  # ---- 톨게이트 ----
+  def _toll(self, dt, x):
+    d = x["toll_d"]
+    if d is not None and d > 0.0:
+      # 티맵 거리는 띄엄띄엄 바뀌므로 그 사이는 달린 만큼 뺌
+      self.toll = d if self.toll is None or d != self.toll_raw else self.toll - x["v"] * dt
+      self.toll_raw, self.toll_age = d, 0.0
+    elif self.toll is not None:
+      self.toll -= x["v"] * dt
+      self.toll_age += dt
+      if self.toll > 80.0 or self.toll_age > 10.0:
+        self.toll = None                   # 안내가 바뀜(그 톨게이트로 안 감)
+    if self.toll is None:
+      return NONE, ""
+    if self.toll <= 0.0:
+      self.toll = None
+      if (x["gas"] or not x["cruise"]) and x["v"] > 20 * KPH and (x["lead_d"] is None or x["lead_d"] > 2.0 * x["v"]):
+        v = min(80.0, max(30.0, x["v"] * 3.6))
+        self._store("G", x["lat"], x["lon"], x["hdg"], v, 0, 120.0, f"G{v:.0f}")
+      return NONE, ""
+    for e in self.near["G"]:
+      if self._ahead(e, x, 600.0, 200.0) is not None and self.toll < 500.0:
+        return approach_kph(e[3] * KPH, self.toll - 10.0, DECEL), "G"
+    return NONE, ""
+
+  toll_raw = -1.0
+
+  def log(self):
+    s = self.state
+    if self.learned_t > 0.0:
+      s += f"+{self.learned}"
+    return s

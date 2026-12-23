@@ -532,3 +532,22 @@ def test_reset_clears_curve_baseline():
   assert np.any(blend.r_base_curve != 0.0)
   blend.reset()
   assert np.all(blend.r_base_curve == 0.0)
+
+
+def test_k9_no_learning_while_offset_on_purpose():
+  from openpilot.selfdrive.controls.lib.lane_center_blend import k9_offset_active
+  assert k9_offset_active("x |K9TRK:R:+0.20") and k9_offset_active("x |K9HUG:L:off-0.30:dk+1.00") and k9_offset_active("|K9EV:nudge:R30m/+2.6:off-0.40:dk+0.1".replace("|", " |", 1))
+  assert not k9_offset_active("") and not k9_offset_active("x |K9EV:watch:R30m/+2.6:off+0.00:dk+0.00 |K9NOO:x")
+  x = V * T
+  def learn(active, seconds, blend=None):
+    b = blend or LaneCenterBlend()
+    for _ in range(int(round(seconds / DT))):
+      centre = np.full_like(x, 0.2)                       # 20cm 치우쳐 달림
+      b.update(True, False, V, 0.9, 0.9, x, centre - HALF_WIDTH, centre + HALF_WIDTH, T, x, np.full_like(x, 0.2), False, False,
+               offset_active=active)
+    return b
+  assert np.any(np.abs(learn(False, 10).table) > 0.01)
+  b = learn(True, 10)
+  assert not np.any(b.table) and b.w > 0.9                # 배우지 않되 보정 출력은 끊지 않음
+  assert not np.any(learn(False, 2.5, b).table)           # 끝난 뒤 돌아오는 3초도
+  assert np.any(learn(False, 5, b).table)

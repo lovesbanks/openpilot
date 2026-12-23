@@ -15,7 +15,7 @@ from openpilot.common.params import Params
 #from openpilot.selfdrive.controls.lib.lane_planner import LanePlanner
 from openpilot.selfdrive.controls.lib.lane_planner_2 import LanePlanner
 from openpilot.selfdrive.controls.lib.lane_model_speed import LaneModelSpeedGuard
-from openpilot.selfdrive.controls.lib.lane_center_blend import LaneCenterBlend, dump_table, load_table  # K9: ad2das 포크
+from openpilot.selfdrive.controls.lib.lane_center_blend import LaneCenterBlend, dump_table, k9_offset_active, load_table  # K9: ad2das 포크
 from collections import deque
 
 TRAJECTORY_SIZE = 33
@@ -187,7 +187,8 @@ class LateralPlanner:
                                     self.LP.l_prob, self.LP.r_prob, self.LP.ll_x, self.LP.lll_y, self.LP.rll_y,
                                     self.t_idxs, model_path_x, model_path_y,
                                     lane_change_active, sm['carState'].steeringPressed,
-                                    recenter_enabled=rec_enabled, lat_active=lat_active)
+                                    recenter_enabled=rec_enabled, lat_active=lat_active,
+                                    offset_active=k9_offset_active(md.meta.desireLog))
       self.lane_center_blend_save_frame += 1
       if self.lane_center_blend_save_frame >= int(30.0 / DT_MDL):
         self.lane_center_blend_save_frame = 0

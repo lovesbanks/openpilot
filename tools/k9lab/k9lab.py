@@ -10,9 +10,10 @@
   lane     차로 안 위치(직선·좌우 커브, 반경·속도별) — 설정 조합(SAD·SR·카메라 보정)별로 묶음
   marks    K9 기능이 실제로 작동한 기록(desireLog K9…)과 그때 K9 설정값
   learn    내 운전 배우기 후보(운전자가 속도를 정한 커브, 커브가 속도를 정한 통과)
+  compare  콤마와 진욱님 운전 비교(기록만): 오토크루즈·자동조향 중 진욱님이 손댄 곳, 직접 운전할 때 콤마 판단과 크게 달랐던 곳 + 위치
   replay   지금 소스 코드로 로그를 다시 돌려 차선변경 판단·K9 기록·오류를 셈(--set 키=값 으로 설정 바꿔 비교)
   ts       한 구간의 시간별 값(--seg 이름 --t0 --t1)
-  summary  위 결과를 모아 보여 줌(--what report|turns|atc|lane|marks|learn|replay)
+  summary  위 결과를 모아 보여 줌(--what report|turns|atc|lane|marks|learn|compare|replay)
 공통 옵션: --only 문자열(구간 이름에 포함된 것만, 쉼표로 여러 개), --budget 초(기본 150, 넘으면 멈추고 다음 실행 때 이어서), --redo(다시 계산)
 결과: LOG_ANALYSIS/K9LAB/<명령>/<구간>.json (구간별 저장, 다시 돌리면 남은 것만 계산)
 원본 로그는 읽기만 한다.
@@ -255,6 +256,83 @@ def cmd_marks(path, a):
   return dict(seg=seg_name(path), params=P, marks=dict(c), examples=ex, k9_speed_source=dict(src))
 
 
+# ---------------------------------------------------------------- compare
+CMP_KO = {'gas': '악셀 밟음(크루즈가 느림)', 'brake': '브레이크 밟음(크루즈가 늦음)', 'steer': '핸들 거듦', 'path': '길이 다름(직접 운전)',
+          'would_brake': '콤마였으면 줄였을 곳', 'would_go': '콤마였으면 안 줄였을 곳'}
+
+
+def cmd_compare(path, a):
+  """한 구간에서 진욱님과 콤마가 달랐던 곳. 콤마 판단 = modelV2.action(모델이 낸 곡률·가속). 실제로 그렇게 달렸을 것이라는 뜻은 아님."""
+  M = {}; out = []; t0 = None; run = {}; last_long = last_lat = -99.0; pv = None; tot = collections.Counter()
+
+  def flag(kind, on, need, t, info):
+    """on이 need초 넘게 이어지면 한 건. 끝날 때까지 같은 건으로 봄."""
+    r = run.get(kind)
+    if not on:
+      if r and r['ok'] and t - r['last'] > 1.0: out.append(r['x']); run.pop(kind)
+      elif r and not r['ok'] and t - r['last'] > 0.3: run.pop(kind)
+      return
+    if r is None:
+      r = run[kind] = dict(t=t, last=t, ok=False, x=None)
+    r['last'] = t
+    if r['x'] is None: r['x'] = dict(kind=kind, t=round(t, 1), **info())
+    r['x']['sec'] = round(t - r['t'], 1)
+    if t - r['t'] >= need: r['ok'] = True
+
+  for w, e in events(path):
+    if w in ('carState', 'carControl', 'carrotMan', 'radarState', 'controlsState'): M[w] = getattr(e, w)
+    elif w == 'modelV2' and all(k in M for k in ('carState', 'carControl', 'carrotMan', 'controlsState')):
+      m, cs, cc, cm = e.modelV2, M['carState'], M['carControl'], M['carrotMan']
+      tt = e.logMonoTime * 1e-9; t0 = t0 or tt; t = tt - t0
+      v = cs.vEgo
+      if cc.longActive: last_long = t; tot['long'] += 1
+      if cc.latActive: last_lat = t; tot['lat'] += 1
+      tot['all'] += 1
+      calm = str(m.meta.laneChangeState) == 'off' and not cs.leftBlinker and not cs.rightBlinker
+      lead = M['radarState'].leadOne if 'radarState' in M else None
+      ac, k = m.action, M['controlsState'].curvature      # 둘 다 오른쪽 +
+      dlat = (ac.desiredCurvature - k) * v * v
+
+      def info():
+        return dict(kph=round(v * 3.6), road=cm.szPosRoadName.split(' route=')[0], limit=cm.nRoadLimitSpeed, lat=round(cm.xPosLat, 5), lon=round(cm.xPosLon, 5),
+                    want=round(cm.desiredSpeed), src=cm.desiredSource, lead=round(lead.dRel) if lead is not None and lead.status else None,
+                    a_me=round(cs.aEgo, 1), a_comma=round(ac.desiredAcceleration, 1), side_diff=round(dlat, 1),
+                    turn=f'{cm.atcType} {cm.xDistToTurn}m' if cm.xTurnInfo in (1, 2, 3, 4) and 0 < cm.xDistToTurn < 500 else '')
+
+      flag('gas', cs.gasPressed and v > 3 and (t - last_long < 1.5 or 'gas' in run), 0.4, t, info)
+      flag('brake', cs.brakePressed and v > 3 and (t - last_long < 1.5 or 'brake' in run), 0.2, t, info)
+      flag('steer', cs.steeringPressed and cc.latActive and v > 5 and calm, 0.6, t, info)
+      flag('path', not cc.latActive and t - last_lat > 3 and v > 30 / 3.6 and calm and abs(dlat) > 0.6, 0.7, t, info)
+      free = t - last_long > 3 and v > 20 / 3.6
+      flag('would_brake', free and ac.desiredAcceleration < -1.0 and cs.aEgo > -0.3, 0.7, t, info)
+      flag('would_go', free and cs.aEgo < -1.3 and ac.desiredAcceleration > -0.4, 0.7, t, info)
+  out += [r['x'] for r in run.values() if r['ok']]
+  return dict(seg=seg_name(path), items=sorted(out, key=lambda x: x['t']), minutes={k: round(n / 1200, 1) for k, n in tot.items()})
+
+
+def compare_lines(R):
+  """사람이 읽는 목록. 같은 종류가 300m 안에서 여러 번이면 한 줄로."""
+  n = collections.Counter(); mins = collections.Counter(); lines = []; seen = []
+  for r in R:
+    for k, x in r.get('minutes', {}).items(): mins[k] += x
+    for x in r.get('items', []):
+      n[x['kind']] += 1
+      near = next((s for s in seen if s['kind'] == x['kind'] and abs(s['lat'] - x['lat']) < 0.0027 and abs(s['lon'] - x['lon']) < 0.0033), None) if x['lat'] else None
+      if near: near['n'] += 1; continue
+      seen.append(dict(x, n=1, seg=r['seg']))
+  for k in CMP_KO:
+    L = [s for s in seen if s['kind'] == k]
+    if not L: continue
+    lines.append(f'### {CMP_KO[k]} — {n[k]}번, {len(L)}곳')
+    for s in sorted(L, key=lambda s: -s['n'])[:25]:
+      why = {'gas': f"크루즈 목표 {s['want']}({s['src']})", 'brake': f"크루즈 목표 {s['want']}({s['src']}), 앞차 {s['lead']}m" if s['lead'] else f"크루즈 목표 {s['want']}({s['src']}), 앞차 없음"}.get(
+        k, f"옆 힘 차이 {s['side_diff']}" if k in ('steer', 'path') else f"나 {s['a_me']} / 콤마 {s['a_comma']} m/s²")
+      lines.append(f"- {s['seg'].split('--')[0]}-{s['seg'].split('--')[-1]} {int(s['t'])}초 {s['road'] or '길 이름 없음'} 시속 {s['kph']} {s['sec']}초 | {why}" +
+                   (f" | {s['turn']}" if s['turn'] else '') + (f" | 같은 곳 {s['n']}번" if s['n'] > 1 else '') + f" | {s['lat']},{s['lon']}")
+  head = f"오토크루즈 {mins['long']:.0f}분, 자동조향 {mins['lat']:.0f}분, 전체 {mins['all']:.0f}분"
+  return [head] + (lines or ['다른 곳 없음'])
+
+
 # ---------------------------------------------------------------- learn
 def cmd_learn(path, a):
   from openpilot.selfdrive.carrot import k9_curve_learn as K
@@ -387,6 +465,8 @@ def cmd_summary(a):
     for r in R:
       for p in r['passes']:
         if p['curve_bound']: print(' ', r['seg'], p['last'], '제한', p['limit'])
+  elif a.what == 'compare':
+    print('\n'.join(compare_lines(R)))
   elif a.what == 'replay':
     tot = collections.Counter(); err = collections.Counter(); lr = la = 0
     for r in R: tot.update(r['marks']); err.update(r['errors']); lr += len(r['lc_replay']); la += len(r['lc_actual'])
@@ -395,7 +475,7 @@ def cmd_summary(a):
     for k, v in tot.most_common(15): print(f'  {k:24s} {v}')
 
 
-CMDS = dict(report=cmd_report, turns=cmd_turns, atc=cmd_atc, lane=cmd_lane, marks=cmd_marks, learn=cmd_learn, replay=cmd_replay)
+CMDS = dict(report=cmd_report, turns=cmd_turns, atc=cmd_atc, lane=cmd_lane, marks=cmd_marks, learn=cmd_learn, compare=cmd_compare, replay=cmd_replay)
 
 
 def main():

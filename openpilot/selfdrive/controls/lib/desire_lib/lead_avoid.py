@@ -90,6 +90,7 @@ class AvoidInput:
   lead_alead: float = 0.0          # 앞차 가속도(m/s²)
   lead_radar: bool = True          # 앞차를 레이더가 잡고 있음(카메라만 본 것이 아님)
   lead_track: int = 0              # 레이더 물체 번호(바뀌면 다른 차)
+  tunnel: bool = False             # 터널 안: 새 추월·복귀·추월 취소를 쉼(정지 차량 회피는 그대로)
 
 
 class LeadAvoidJudge:
@@ -123,10 +124,17 @@ class LeadAvoidJudge:
     self.cooldown = max(0.0, self.cooldown - x.dt)
     self.slow_cool = max(0.0, self.slow_cool - x.dt)
     self.reason = ''
+    if x.tunnel and self.pending is not None and self.ret is not None and self.ret['phase'] in ('going', 'returning') and x.lane_change_idle:
+      # K9(12-23): 터널에 들어섰는데 아직 옮기기 전인 추월·복귀 요청은 거둠. 남겨 두면 시간 초과 뒤 정지 차량 회피까지 30초 막힘
+      self.pending = None
+      if self.ret['phase'] == 'going':
+        self.ret = None
+      else:
+        self.ret.update(phase='passing', wait=0.0, moved=False)
     if self.ret is not None:
       self.ret['off'] = 0.0
       if self.ret['phase'] in ('passing', 'returning'):   # 복귀를 요청해 둔 동안에도 시간·거리·손 조작을 이어서 셈
-        self.ret['t'] += x.dt
+        self.ret['t'] += 0.0 if x.tunnel else x.dt      # 터널에서 기다린 시간은 세지 않음
         self.ret['gap'] -= (x.v_ego - self.ret['vlead']) * x.dt
         self.ret['wait'] = max(0.0, self.ret.get('wait', 0.0) - x.dt)
         # K9(12-22): 한순간 스친 손·브레이크로 복귀를 잊지 않음. 1초 넘게 이어지면 진욱님이 직접 운전하는 것으로 보고 포기
@@ -200,7 +208,7 @@ class LeadAvoidJudge:
       self.ret['stall'] = self.ret.get('stall', 0.0) + x.dt if closing < c.stall_closing else 0.0
       # K9(12-22): 오른쪽 출구 2km 안이면 '계속 추월'하지 않음(새 추월을 막는 거리와 같음)
       exit_near = x.exit_right and x.dist_to_turn_m < c.turn_block_m
-      if x.driver_override or self.ret['wait'] > 0:
+      if x.driver_override or self.ret['wait'] > 0 or x.tunnel:
         pass
       elif self.ret['stall'] >= c.stall_cancel_s and self.ret['gap'] > 0 and back_ok and x.lane_change_idle and self.pending is None:
         # K9(12-19): 추월하려던 차가 같이 빨라져 못 지나가면 취소하고 원래 차로로
@@ -247,6 +255,9 @@ class LeadAvoidJudge:
       self.reason = self.reason or 'busy'
       return None
 
+    if x.tunnel:
+      self.reason = 'tunnel'
+      return None
     if self.slow_t >= c.slow_confirm_s or self.fast_t >= c.fast_confirm_s:
       if not left_ok:  # 추월은 왼쪽으로만
         self.reason = 'slow_no_left'

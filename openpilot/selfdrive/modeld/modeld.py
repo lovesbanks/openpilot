@@ -94,7 +94,8 @@ def get_lat_smooth_seconds_dynamic(model_output: dict[str, np.ndarray],
 
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
                           lat_action_t: float, long_action_t: float, v_ego: float, lat_smooth_seconds: float, vEgoStopping: float,
-                          action_min_speed: float = 2.5, plan_steer_speed: float = 0.0, plan_steer_gain: float = 1.0) -> log.ModelDataV2.Action:
+                          action_min_speed: float = 2.5, plan_steer_speed: float = 0.0, plan_steer_gain: float = 1.0,
+                          turn_early: float = 0.0) -> log.ModelDataV2.Action:
   plan = model_output['plan'][0]
   desired_accel, should_stop, _, desired_velocity_now = get_accel_from_plan(plan[:,Plan.VELOCITY][:,0],
                                                    plan[:,Plan.ACCELERATION][:,0],
@@ -126,6 +127,14 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
       k9_v = max(v_ego, 0.5)
       k9_psi = np.interp(lat_action_t, ModelConstants.T_IDXS, plan[:,Plan.T_FROM_CURRENT_EULER][:,2])
       k9_plan_curv = 2 * k9_psi / (k9_v * lat_action_t) - plan[:,Plan.ORIENTATION_RATE][:,2][0] / k9_v
+      if turn_early != 0.0:
+        # K9(12-23) 교차로 기억: 거들어 준 교차로에서는 조금 더 앞을 보고 일찍 감음. 회전 쪽으로 더 꺾는 경우만, 0.02(1/m)까지만 더함.
+        # 부호: 곡률은 오른쪽이 +. turn_early는 왼쪽 회전 -, 오른쪽 회전 +
+        k9_t2 = lat_action_t + min(0.4, abs(turn_early))
+        k9_psi2 = np.interp(k9_t2, ModelConstants.T_IDXS, plan[:,Plan.T_FROM_CURRENT_EULER][:,2])
+        k9_curv2 = 2 * k9_psi2 / (k9_v * k9_t2) - plan[:,Plan.ORIENTATION_RATE][:,2][0] / k9_v
+        k9_sg = 1.0 if turn_early > 0 else -1.0
+        k9_plan_curv += k9_sg * float(np.clip((k9_curv2 - k9_plan_curv) * k9_sg, 0.0, 0.02))
       k9_plan_curv *= plan_steer_gain   # K9LowSpeedPlanGain: 저속 회전에서 꺾는 양(%). 100보다 작으면 덜 꺾어 크게 돎
       k9_w = float(np.clip((plan_steer_speed + 2.78 - v_ego) / 2.78, 0.0, 1.0))
       desired_curvature = float(np.clip(k9_w * k9_plan_curv + (1.0 - k9_w) * desired_curvature, -0.2, 0.2))
@@ -416,7 +425,7 @@ def main(demo=False):
   parallax_enabled = parallax.prepare(cloudlog)
   extra_services = ["controlsState"] if parallax_enabled else []
   sm = SubMaster(["deviceState", "carState", "roadCameraState", "liveCalibration", "driverMonitoringState", "carControl",
-                  "selfdriveState", "livePose", "liveDelay", "carrotMan", "radarState", "navInstructionCarrot", "navRoute", "liveTracks", "carrotNavi", *extra_services])  # K9: liveTracks(마주 오는 차 확인)
+                  "selfdriveState", "livePose", "liveDelay", "carrotMan", "radarState", "navInstructionCarrot", "navRoute", "liveTracks", "carrotNavi", "customReservedRawData2", *extra_services])  # K9: liveTracks(마주 오는 차 확인)
 
   publish_state = PublishState()
   params = Params()
@@ -619,7 +628,7 @@ def main(demo=False):
 
       action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, lat_smooth_seconds_dynamic, vEgoStopping,
                                      action_min_speed=k9_action_min_speed, plan_steer_speed=k9_plan_steer_speed,
-                                     plan_steer_gain=k9_plan_steer_gain)
+                                     plan_steer_gain=k9_plan_steer_gain, turn_early=float(DH.k9_turn_early))
       if parallax_enabled:
         parallax.publish(model_output, action, px_mode, sm, meta_main, meta_extra, px_calibrated, inference_started)
       prev_action = action
@@ -655,6 +664,10 @@ def main(demo=False):
         DH.k9_navi_lane = sm['carrotNavi'].laneCurrent if (sm.alive['carrotNavi'] and 0 <= indicator_now - sm.recv_time['carrotNavi'] < 3.0) else None
       except Exception:
         DH.k9_navi_lane = None
+      try:  # K9: 차선 색 기록(초당 5번). 80 국도 추월 판단을 기록만 하는 데 씀
+        DH.k9_color.feed(sm['customReservedRawData2'], sm.recv_time['customReservedRawData2'])
+      except Exception:
+        DH.k9_color.marks = None
       DH.update(sm['carState'], modelv2_send.modelV2, sm['carControl'].latActive, lane_change_prob, sm['carrotMan'], sm['radarState'],
                 indicator_valid=indicator_valid, indicator_curvature=sm['carControl'].actuators.curvature,
                 indicator_yaw_rate=indicator_yaw_rate,

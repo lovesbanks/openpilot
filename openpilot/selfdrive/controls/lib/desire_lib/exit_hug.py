@@ -62,8 +62,9 @@ class ExitHug:
     self.split = False
     self.last = None
 
-  def update(self, dt, v_ego, side, dist, allowed, left_line, right_line, probs):
-    """side: +1 오른쪽 분기, -1 왼쪽 분기, 0 없음. allowed: 호출하는 쪽이 확인한 안전 조건."""
+  def update(self, dt, v_ego, side, dist, allowed, left_line, right_line, probs, max_offset=MAX_OFFSET, plain=False):
+    """side: +1 오른쪽 분기, -1 왼쪽 분기, 0 없음. allowed: 호출하는 쪽이 확인한 안전 조건.
+    max_offset: 붙는 양 상한(0이면 천천히 가운데로), plain: 갈라지는 차로 따라가기를 쓰지 않음(화물차 비켜가기용)."""
     far = FAR_LEFT if side < 0 else FAR
     new_fork = side != self.key[0] or dist > self.key[1] + 100.0     # 쪽이 바뀌거나 다음 분기로 넘어감
     self.key = (side, dist)
@@ -90,7 +91,7 @@ class ExitHug:
         self.norm_t += dt
         self.split_t = 0.0
         self.norm_w = width if self.norm_w <= 0.0 else self.norm_w + (width - self.norm_w) * min(1.0, dt / 1.0)
-      elif side < 0 and 4.2 < width <= SPLIT_WIDTH and self.norm_t >= SPLIT_SEEN and self.split_t < SPLIT_MAX_T:
+      elif not plain and side < 0 and 4.2 < width <= SPLIT_WIDTH and self.norm_t >= SPLIT_SEEN and self.split_t < SPLIT_MAX_T:
         self.split_t += dt
         self.split = True                      # 차로 하나가 둘로 갈라지는 중: 왼쪽 차선에서 정상 폭만큼을 내 차로로 봄
         width = min(self.norm_w, 4.2)
@@ -100,7 +101,7 @@ class ExitHug:
       if width > 0.0:
         room = width / 2 - EGO_HALF - KEEP_MARGIN
         if room >= 0.08:
-          goal = side * min(MAX_OFFSET, room)
+          goal = side * min(max_offset, room)
     self.goal = goal
     step = RATE * dt
     self.offset_cmd += max(-step, min(step, goal - self.offset_cmd))

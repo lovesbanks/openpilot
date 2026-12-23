@@ -2,6 +2,7 @@
 
 이 저장소(lovesbank/openpilot)의 `k9-scarab`(주 브랜치)·`k9-1.0.0`·`k9` 브랜치는 진욱님 차 전용 CarrotPilot이다.
 클라우드(claude.ai)의 Claude와 노트북의 클로드 코드가 같이 작업한다. 이 파일과 `K9_CHANGES.md`가 둘 사이의 공통 기록이다.
+**진욱님이 정한 것과 남은 일은 `K9_DECISIONS.md`에 있다. 이 파일 다음에 꼭 읽는다(서로 다르면 날짜가 최신인 쪽).**
 
 ## 00. 진짜 의도부터 (진욱님 2026-12-22, 가장 먼저 읽는다)
 
@@ -25,7 +26,7 @@
 모든 K9 작업은 `tools/k9/K9_FULL_DEV_SYSTEM_SPEC.md`(통합 개발환경 전체 구축 지시서, 2026-12-18 진욱님)를 항상 따른다. 이 파일과 충돌하면 진욱님 최신 지시가 우선.
 
 ## 1. 차와 환경
-- 차: 기아 더 K9 2019, **CAN 방식(CAN-FD 아님)**. 장치: 콤마 3X. 판다 안전 코드(panda safety)는 손대지 않는다.
+- 차: 기아 더 K9 2019, **CAN 방식(CAN-FD 아님)**. 장치: 콤마 3X. 판다 안전 코드(panda safety)는 손대지 않는다(깜빡이 작업만 진욱님 허락, 12-22).
 - 브랜치
   - **`k9-scarab`: 주 브랜치(진욱님 2026-12-21 지정).** G4iwnl g4-1.0.0(Scarab, openpilot 1.0)을 바탕으로 K9 기능만 얹은 것. 원본과 기록이 이어져 있어 원본 새 커밋은 `git merge`로 합친다(강제 푸시·rebase 금지). 앞으로 K9 변경은 여기에 먼저 넣는다.
   - `k9-1.0.0`: 12-21까지의 주 브랜치(k9-scarab과 같은 내용에서 출발). 예비용.
@@ -57,7 +58,7 @@
 - `openpilot/selfdrive/carrot/k9_presets.py`의 `PRESETS`에 다음 번호 묶음을 추가한다. 차가 부팅할 때 `K9PresetVersion`보다 큰 묶음만 한 번씩 적용하고, 그 뒤 진욱님이 메뉴에서 바꾼 값은 덮어쓰지 않는다.
 - 값은 `carrot_settings.json`의 min~max 안이어야 한다(시험이 검사).
 - 새 설정을 만들면 `openpilot/common/params_keys.h`, `openpilot/selfdrive/carrot_settings.json`(그룹 목록 포함), `carrot/server/tests/test_settings_schema.py`의 K9 항목 수를 함께 고친다.
-- 현재 마지막 묶음: 21 (2026-12-21).
+- 현재 마지막 묶음: 32 (2026-12-24).
 
 ## 5. K9 항목과 검증 상태 (2026-12-18 교차검증, 로그 429구간)
 | 항목 | 지금 값 | 실차 로그 확인 |
@@ -66,12 +67,12 @@
 | SteerActuatorDelay / CustomSR | 20 / 133 | 커브 안쪽 붙음 줄어듦(표본 적음) |
 | CameraYawTrimDeg | -10 | 직선 오른쪽 치우침 약간 줄어듦 |
 | K9AtcForkStartDist / K9AtcTurnStartDist | 700 / 700 | 698m·699m에서 시작 확인 |
-| AutoTurnControlHighwaySpeed / K9HighwayRampMin | 70 / 68 | 분기 앞 감속 확인 |
+| AutoTurnControlHighwaySpeed / K9HighwayRampMin | 80 / 68 | 70일 때 분기 앞 감속 확인, 80은 실차 미확인(12-24) |
 | K9LowSpeedTurnMin / PlanSteer / PlanGain | 10 / 15 / 100 | 저속 회전 추종 0.8~1.1 확인 |
 | K9NooMode | 2 | 작동. 오토크루즈 꺼도 작동, 예고 대기 없이 바로 옮김(12-22 진욱님) |
-| K9ExitEarly | 0 | 진욱님 선택: 분기 안내 때 미리 차선변경 요청(원본 동작) |
+| K9ExitEarly | 2 | 진욱님 12-19: 진출 차로가 열리면 바로 출발. 실차 미확인 |
 | K9ExitMemMode | 2 | 학습·통과 확인. 기억한 나들목 앞 감속은 실차 미확인 |
-| K9LeadAvoidMode | 2 | 판단 확인, 알림 단계는 실차 미확인 |
+| K9LeadAvoidMode | 4 | 자동 추월·복귀(12-19). 판단만 확인, 자동 추월은 실차 미확인 |
 | K9CurveLearnMode | 2 | 반경대별 5건이 차야 적용 |
 | K9ExitHugMode / K9ForkLateCut / K9AtcLeftAuto | 2 / 20 / 1 | 재생만, 실차 미확인 |
 | K9ForkCancelHold | 5 | 실차 미확인 |

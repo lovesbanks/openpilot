@@ -132,3 +132,14 @@ class GapMaker:
       self.active_t = self.ready_t = self.lost_t = 0.0
       self.state = 'slow'
     return self.target
+
+
+class CityGapMaker(GapMaker):
+  """K9(12-24 진욱님) 시내 좌·우회전 앞 차로 옮기기용: 낮은 속도에 맞춘 값. 규칙은 같음(천천히 8~12km/h 낮춤, 최저 30, 한 번에 15초까지)."""
+  MIN_KPH = 30.0
+  WAIT_S = 1.5
+  MAX_S = 15.0
+  COOLDOWN_S = 10.0
+  MIN_DIST, MAX_DIST = 80.0, 1000.0
+  GAP_M, GAP_T = 12.0, 1.0
+  MOVING_MS = 15 / 3.6

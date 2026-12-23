@@ -139,3 +139,24 @@ def test_k9_plan_steer_gain_scales_low_speed_only(action_functions):
   assert lo.desiredCurvature == pytest.approx(.9 * .1 / 2.0, rel=1e-6)
   hi = action_functions.get_action_from_model(_k9_plan_output(.1, .3), previous, .3, .4, 10., 0., .05, plan_steer_speed=15 / 3.6, plan_steer_gain=.9)
   assert hi.desiredCurvature == pytest.approx(.3 / 100.)
+
+
+def test_k9_turn_early_winds_sooner_and_is_bounded(action_functions):
+  """교차로 기억: 앞으로 더 굽는 경로면 더 꺾고(0.02까지), 반대쪽이거나 풀리는 중이면 그대로, 고속에서는 영향 없음."""
+  previous = SimpleNamespace(desiredCurvature=.0, desiredAcceleration=.1, desiredVelocity=2.)
+  T = np.asarray(ModelConstants.T_IDXS)
+
+  def out(rate0, grow):
+    o = _k9_plan_output(0., 0.)
+    o['plan'][0, :, Plan.T_FROM_CURRENT_EULER][:, 2] = rate0 * T + .5 * grow * T**2
+    o['plan'][0, :, Plan.ORIENTATION_RATE][:, 2] = rate0 + grow * T
+    return o
+
+  def k(o, early, v=3.0):
+    return action_functions.get_action_from_model(o, previous, .3, .4, v, 0., .05, plan_steer_speed=15 / 3.6, turn_early=early).desiredCurvature
+  for sg in (1., -1.):                                  # 오른쪽 +, 왼쪽 -
+    entering, leaving = out(sg * .05, sg * .15), out(sg * .3, -sg * .15)
+    assert 0. < sg * (k(entering, sg * .3) - k(entering, 0.)) <= .02 + 1e-9
+    assert k(leaving, sg * .3) == pytest.approx(k(leaving, 0.))
+    assert k(entering, -sg * .3) == pytest.approx(k(entering, 0.))
+    assert k(entering, sg * .3, v=10.) == pytest.approx(k(entering, 0., v=10.))
