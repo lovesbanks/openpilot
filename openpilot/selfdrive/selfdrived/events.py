@@ -3,6 +3,7 @@ import bisect
 import copy
 import math
 import os
+import time
 from enum import IntEnum
 from collections.abc import Callable
 
@@ -455,6 +456,23 @@ def car_parser_result(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMast
     results,
     AlertStatus.normal, AlertSize.mid if results else AlertSize.small,  # small alerts never draw text2
     Priority.LOW, VisualAlert.none, AudibleAlert.none, 1., creation_delay=1.)
+
+
+_k9_lever = [-10.0, False]
+
+
+def k9_overtake_alert(CP, CS, sm, metric, soft_disable_time, personality) -> Alert:
+  """K9 추월 알림. 깜빡이로 추월하는 방식(K9OvertakeLever)이면 '자동'이라고 하지 않는다. 설정은 5초에 한 번만 읽음."""
+  now = time.monotonic()
+  if now - _k9_lever[0] > 5.0:
+    try:
+      _k9_lever[1] = Params().get_int("K9OvertakeLever") > 0
+    except Exception:
+      _k9_lever[1] = False
+    _k9_lever[0] = now
+  text = "깜빡이를 켜면 추월합니다" if _k9_lever[1] else "깜빡이를 켜면 바로 · 5초 뒤 안전하면 자동"
+  return Alert("왼쪽 추월할까요?", text, AlertStatus.normal, AlertSize.mid,
+               Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2)
 
 
 EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
@@ -1165,10 +1183,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
   # K9: 앞차 회피 알림. 차는 차선을 직접 바꾸지 않음. 운전자가 방향지시등 레버를 켜면 기존 차선 변경 기능이 실행.
   EventName.k9OvertakeLeft: {
-    ET.WARNING: Alert(
-      "왼쪽 추월할까요?", "깜빡이를 켜면 바로 · 5초 뒤 안전하면 자동",
-      AlertStatus.normal, AlertSize.mid,
-      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2),
+    ET.WARNING: k9_overtake_alert,
   },
   EventName.k9AvoidLeft: {
     ET.WARNING: Alert(

@@ -305,3 +305,64 @@ def test_carrot_serv_light_uses_real_signal_color():
     return seen["light"]
   assert light(2, 0) == 0          # 모델이 '계속 간다'(달리는 동안 거의 늘 2): 초록불로 보지 않음
   assert light(2, 2) == 2 and light(1, 0) == 1 and light(2, 1) == 1 and light(0, 0) == 0
+
+
+def bump(m, v, shake, at=(1000.0,), s0=700.0, s1=1100.0, **kw):
+  """at 자리에 방지턱. v km/h로 지나며 흔들림 shake."""
+  def near(s):
+    r = [a - s for a in at if a - s > 0]
+    return float(round(min(r))) if r and min(r) < 250 else None
+  return drive(m, s0, s1, v / 3.6, bump_d=near, shake=lambda s: shake if any(0 <= s - a < 3 for a in at) else 0.02, m_bump=2, **kw)
+
+
+def test_bump():
+  m = RoadMemory()
+  assert all(c == NONE for s, c, w in bump(m, 38.0, 0.32))
+  assert len(m.p["B"]) == 1 and 28.0 <= m.p["B"][0][3] <= 29.0      # 한 번에 1/4까지만
+  m2 = RoadMemory(m.dumps())
+  out = bump(m2, 38.0, 0.10)
+  assert min(c for s, c, w in out if s > 980) < 30.0 and next(s for s, c, w in out if c < 38.0) > 900
+  assert out[-1][1] == NONE                                          # 넘고 나면 풀림
+  assert 31.0 < m2.p["B"][0][3] < 32.0                               # 가볍게 넘으면 조금 풀림
+  for _ in range(6):
+    bump(m2, 38.0, 0.10)
+  assert not m2.p["B"]                                               # 다 풀리면 지움
+
+
+def test_bump_late_notice_is_gentle():
+  m = RoadMemory()
+  bump(m, 38.0, 0.32)
+  data = m.dumps()
+  for show in (30.0, 16.0, 8.0):
+    m = RoadMemory(data)
+    out = drive(m, 700.0, 1100.0, 45 / 3.6, bump_d=lambda s: 1000.0 - s if 0 < 1000.0 - s <= show else None, m_bump=2)
+    caps = [c for s, c, w in out if c < NONE]
+    assert all(a - b <= 0.37 for a, b in zip([45.0] + caps, caps)), show      # 1.0m/s²보다 빨리 낮아지지 않음
+    assert bool(caps) == (show > 12.0)                                         # 코앞에서 처음 알면 그냥 둠
+
+
+def test_bump_not_learned():
+  for kw in (dict(shake=0.20), dict(shake=0.5, v=60.0), dict(shake=0.5, v=12.0)):
+    m = RoadMemory()
+    bump(m, kw.pop("v", 38.0), **kw)
+    assert not m.p["B"], kw
+  m = RoadMemory()
+  bump(m, 38.0, 0.32)
+  assert all(c == NONE for s, c, w in drive(m, 700, 1100, 10.5, m_bump=2))      # 티맵이 방지턱을 안 알리면 안 줄임
+  assert all(c == NONE for s, c, w in bump(m, 38.0, 0.02, at=(1300.0,), s0=1010.0, s1=1200.0))
+  m = RoadMemory()
+  bump(m, 38.0, 0.5, at=(1000.0, 1050.0))
+  assert len(m.p["B"]) == 2                                          # 50m 떨어진 둘은 따로
+  m = RoadMemory()
+  for gap in (12.0, 16.0, 20.0, 25.0):                               # 시속 38에서 2.5초 안
+    m = RoadMemory()
+    bump(m, 38.0, 0.5, at=(1000.0, 1000.0 + gap))
+    assert not m.p["B"], gap                                         # 붙은 둘은 어느 것인지 몰라 배우지 않음
+  m = RoadMemory()
+  bump(m, 38.0, 0.5, at=(1000.0, 1035.0))
+  assert [round((e[0] - LAT0) / DEG) // 20 for e in m.p["B"]] == [50]      # 3.3초 뒤의 둘째는 첫째 흔들림과 섞여 안 배움
+  m = RoadMemory()
+  for _ in range(5):
+    bump(m, 30.0, 0.9)
+  assert m.p["B"][0][3] >= 20.0
+

@@ -53,7 +53,7 @@ def test_bundle_2_applies_on_top_of_bundle_1():
   p = FakeParams({"K9PresetVersion": 1, "CustomSteerMax": 409, "AutoTurnControlSpeedTurn": 0, "K9AtcTurnStartDist": 0})
   changed = kp.apply_k9_presets(p)
   assert {"AutoTurnControlSpeedTurn", "K9AtcTurnStartDist"} <= {c[0] for c in changed}
-  assert (p.s["AutoTurnControlSpeedTurn"], p.s["K9AtcTurnStartDist"], p.s["CustomSteerMax"], p.s["K9PresetVersion"]) == (15, 700, 409, kp.PRESETS[-1][0])
+  assert (p.s["AutoTurnControlSpeedTurn"], p.s["K9AtcTurnStartDist"], p.s["CustomSteerMax"], p.s["K9PresetVersion"]) == (13, 700, 409, kp.PRESETS[-1][0])
 
 
 def test_bundle_3_accel_and_comfort_brake():

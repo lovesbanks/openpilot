@@ -58,13 +58,15 @@
 - `openpilot/selfdrive/carrot/k9_presets.py`의 `PRESETS`에 다음 번호 묶음을 추가한다. 차가 부팅할 때 `K9PresetVersion`보다 큰 묶음만 한 번씩 적용하고, 그 뒤 진욱님이 메뉴에서 바꾼 값은 덮어쓰지 않는다.
 - 값은 `carrot_settings.json`의 min~max 안이어야 한다(시험이 검사).
 - 새 설정을 만들면 `openpilot/common/params_keys.h`, `openpilot/selfdrive/carrot_settings.json`(그룹 목록 포함), `carrot/server/tests/test_settings_schema.py`의 K9 항목 수를 함께 고친다.
-- 현재 마지막 묶음: 32 (2026-12-24).
+- 설정을 새로 만들거나 묶음 값을 바꾸면 `carrot_settings.json`의 `k9_value`(적정값)와 `k9_detail`(눌렀을 때 나오는 설명)도 함께 고치고, `menu` 목록에도 이름을 넣는다. 시험이 검사한다.
+- 현재 마지막 묶음: 40 (2026-12-24).
 
 ## 5. K9 항목과 검증 상태 (2026-12-18 교차검증, 로그 429구간)
 | 항목 | 지금 값 | 실차 로그 확인 |
 |---|---|---|
 | CustomSteerMax | 409 | 450에서 조향 모터 일시 정지 30회 → 409(0회)로 되돌림 |
-| SteerActuatorDelay / CustomSR | 20 / 133 | 커브 안쪽 붙음 줄어듦(표본 적음) |
+| SteerActuatorDelay / CustomSR | 20 / 137 | 133일 때 커브 안쪽 붙음 줄어듦(표본 적음). 137은 K9LatAccelHigh 2500과 꼭 함께. 실차 미확인 |
+| K9LatAccelHigh | 2500 | 시속 30~60부터 미리 넣는 힘만 줄임(횡가속 계수 1900은 그대로). 로그 계산만, 실차 미확인 |
 | CameraYawTrimDeg | -10 | 직선 오른쪽 치우침 약간 줄어듦 |
 | K9AtcForkStartDist / K9AtcTurnStartDist | 700 / 700 | 698m·699m에서 시작 확인 |
 | AutoTurnControlHighwaySpeed / K9HighwayRampMin | 80 / 68 | 70일 때 분기 앞 감속 확인, 80은 실차 미확인(12-24) |
@@ -74,7 +76,7 @@
 | K9ExitMemMode | 2 | 학습·통과 확인. 기억한 나들목 앞 감속은 실차 미확인 |
 | K9LeadAvoidMode | 4 | 자동 추월·복귀(12-19). 판단만 확인, 자동 추월은 실차 미확인 |
 | K9CurveLearnMode | 2 | 반경대별 5건이 차야 적용 |
-| K9ExitHugMode / K9ForkLateCut / K9AtcLeftAuto | 2 / 20 / 1 | 재생만, 실차 미확인 |
+| K9ExitHugMode / K9ForkLateCut / K9AtcLeftAuto | 2 / 40 / 1 | 재생만, 실차 미확인 |
 | K9ForkCancelHold | 5 | 실차 미확인 |
 | K9EdgeAvoidMode / K9CenterPassMode | 2 / 2 | **한 번도 작동한 적 없음. 12-18 조향 방향 오류 수정. 첫 작동 로그에서 방향부터 확인** |
 | K9StopObstacleMode / K9AtcGapMode | 2 / 2 | 해당 장면 없어 미확인 |

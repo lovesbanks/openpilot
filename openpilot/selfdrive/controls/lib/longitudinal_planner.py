@@ -175,7 +175,7 @@ class LongitudinalPlanner:
       self.coasting_param_time = 0.0
       self.coasting_percent = coasting_percent(self.params.get_int('CruiseCoastingPercent'))
       try:
-        self.k9_assist.modes = {k: self.params.get_int(k) for k in ("K9CutInMode", "K9JamMode", "K9FastStart", "K9DownhillMode")}
+        self.k9_assist.modes = {k: self.params.get_int(k) for k in ("K9CutInMode", "K9JamMode", "K9FastStart", "K9DownhillMode", "K9FarLeadMode")}
       except Exception:
         self.k9_assist.modes = {}
     self.mpc.mode = 'blended' if sm['selfdriveState'].experimentalMode else 'acc'
@@ -444,6 +444,17 @@ class LongitudinalPlanner:
 
     self.update_coasting(sm, carrot, v_cruise_kph, v_cruise, reset_state,
                          force_slow_decel, coasting_turn_blocked, cutin_predecel_limit)
+    # K9(12-24): 앞차로 인정되기 전의 먼 느린 차에 미리 살살 감속(-0.5까지). 목표를 낮추기만 하고, 더 센 감속은 그대로 둠
+    try:
+      k9_far = self.k9_assist.far_apply(self.dt, self.output_a_target, bool(
+        not reset_state and not sm['carState'].gasPressed and not carrot.lane_change_active
+        and not self.output_should_stop and self.mpc.mode == 'acc'))
+      if k9_far < self.output_a_target:
+        self.output_a_target = k9_far
+        self.output_v_target_now = min(self.output_v_target_now, max(0.0, sm['carState'].vEgo + k9_far * self.dt))
+        self.a_desired = min(self.a_desired, max(k9_far, self.a_desired - 0.05))
+    except Exception:
+      pass
     self.apply_signal_stop_prepare(sm, carrot, reset_state)
     # K9(12-23): 멈춰 있다가 앞차가 1m 넘게 움직이면 조금 더 힘 있게 출발. 정지 명령·신호 붙잡기는 뒤에서 다시 막음
     try:

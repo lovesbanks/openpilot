@@ -22,7 +22,8 @@ from openpilot.selfdrive.controls.lib.drive_helpers import EntryLeadCorrector, r
 from openpilot.selfdrive.controls.lib.latcontrol import MIN_LATERAL_CONTROL_SPEED
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
-from openpilot.selfdrive.controls.lib.steer_ratio import resolve_vehicle_model_steer_ratio
+from openpilot.selfdrive.controls.lib.k9_grade_comp import GradeComp
+from openpilot.selfdrive.controls.lib.steer_ratio import K9AutoSteerRatio, resolve_vehicle_model_steer_ratio
 from openpilot.selfdrive.controls.tests.test_lateral_readiness import Messages
 
 
@@ -75,7 +76,7 @@ def control_fixture():
                carrot_controls=NS(lat_suspend_control=lambda cs, active: active), is_vw_meb=False,
                desired_curvature=0.0, lateral_startup=LateralStartupGate(), lateral_started=False,
                steer_limited_by_safety=False,
-               k9_entry_lead=None, k9_lat_limits=None, k9_sr_high=100.0, k9_lat_frame=0)   # K9(12-22) Controls.__init__과 같은 처음 값
+               k9_entry_lead=None, k9_lat_limits=None, k9_sr_high=100.0, k9_sr_auto=K9AutoSteerRatio(14.5), k9_sr_auto_on=False, k9_grade=GradeComp(), k9_grade_on=False, k9_lat_frame=0)   # K9(12-22) Controls.__init__과 같은 처음 값
   return control, lambda: ns['state_control'](control)
 
 

@@ -32,9 +32,9 @@ def test_two_helps_then_active_then_forgets():
   assert _turn(m, help_s=2.0) == (True, 0.0) and [level(e) for e in m.entries] == [0]
   assert _turn(m, help_s=2.0) == (True, 0.0) and level(m.entries[0]) == 1
   got, early = _turn(m, help_s=2.0)
-  assert early == 0.15 and level(m.entries[0]) == 2      # 세 번째부터 일찍 감고, 또 거들면 2단계
+  assert early == 0.10 and level(m.entries[0]) == 2      # 세 번째부터 일찍 감고, 또 거들면 2단계
   m = TurnMemory(m.dumps())                              # 껐다 켜도 남음
-  assert _turn(m)[1] == 0.30 and m.entries[0]["s"] == 2  # 손 없이 잘 돌면 한 점씩 내려감
+  assert _turn(m)[1] == 0.20 and m.entries[0]["s"] == 2  # 손 없이 잘 돌면 한 점씩 내려감
   _turn(m)
   _turn(m)
   assert m.entries == []                                 # 원래대로
@@ -90,3 +90,132 @@ def test_speed_target_in_carrot_serv():
   assert CarrotServ._k9_turn_mem_speed(me, "L", 80.0) is None
   me = NS(params=NS(get=lambda k: None), vpPosPointLat=LAT, vpPosPointLon=LON, bearing=0.0)
   assert CarrotServ._k9_turn_mem_speed(me, "R", 80.0) is None
+
+
+def _drive(mem, over_at=None, over=0.02, help_=False, active=True, base=True, side="L", against=False):
+  """접근 → 회전. over_at(도): 이 각도를 넘어 감는 동안 과하게 돔. 돌아온 값: 회전 중 일찍 감은 최대·마지막 값."""
+  sg, seen = (1.0 if side == "L" else -1.0), []
+  for k in range(120):
+    mem.update(DT, LAT - (60 - k * 0.5) * M, LON, 0.0, 5.0, 0.0, False, 0.0, active, side, 60 - k * 0.5, 0.0, base)
+    seen.append(mem.early)
+  for k in range(140):
+    a = 250.0 * (1 - abs(k - 70) / 70)
+    o = over if over_at is not None and a > over_at and k <= 70 else 0.0
+    pr = (help_ or against) and 10 <= k < 50
+    mem.update(DT, LAT, LON, 90 * k / 140, 4.0, sg * a, pr, sg * (-100 if against else 100), active, side if k < 80 else "", 0.0, o, base)
+    if a < 200 and k < 60:
+      seen.append(mem.early)
+  for _ in range(10):
+    mem.update(DT, LAT, LON, 90.0, 4.0, 0.0, False, 0.0, active, "", 0.0, 0.0, base)
+  return max(seen), seen[-1]
+
+
+def test_base_early_everywhere_only_in_mode3():
+  assert _drive(TurnMemory(), base=False) == (0.0, 0.0)
+  m = TurnMemory()
+  assert _drive(m) == (0.05, 0.05) and m.entries == []     # 잘 돌면 저장하지 않음
+
+
+def test_over_rotation_stops_now_and_winds_less_next_time():
+  m = TurnMemory()
+  assert _drive(m, over_at=60) == (0.05, 0.0)              # 일찍 감다가 과하면 그 회전에서 멈춤
+  assert m.entries[0]["s"] == -1
+  m = TurnMemory(m.dumps())
+  assert _drive(m) == (0.0, 0.0) and m.entries[0]["s"] == -1   # 다음엔 일찍 감지 않고, 잘 돌면 그대로
+  _drive(m, help_=True)
+  assert m.entries == []                                   # 거들면 보통(0.05초)으로
+  for _ in range(3):
+    _drive(m, help_=True)
+  assert _drive(m, over_at=60)[0] == 0.20 and level(m.entries[0]) == 1   # 2단계에서 과하면 1단계로
+
+
+def test_short_blip_driver_help_or_unwinding_is_not_over_rotation():
+  m = TurnMemory()
+  for k in range(60):
+    m.update(DT, LAT, LON, 0.0, 4.0, 20.0 + k, False, 0.0, True, "L", 5.0, 0.02 if k % 4 < 2 else 0.0, True)
+  assert not m.cut                                         # 0.1초짜리 튐
+  m = TurnMemory()
+  m.update(DT, LAT, LON, 0.0, 4.0, 0.0, False, 0.0, True, "L", 20.0, 0.0, True)
+  for k in range(20):
+    m.update(DT, LAT, LON, 0.0, 4.0, 20.0 + k, True, 150.0, True, "L", 5.0, 0.03, True)
+  assert not m.cut                                         # 진욱님이 그쪽으로 감는 중
+  for k in range(20):
+    m.update(DT, LAT, LON, 0.0, 4.0, 35.0 - k, False, 0.0, True, "L", 0.0, 0.03, True)
+  assert not m.cut                                         # 푸는 중
+
+
+def test_driver_push_back_after_base_early_is_remembered():
+  m = TurnMemory()
+  _drive(m, against=True)
+  assert m.entries[0]["s"] == -2 and _drive(m)[0] == 0.0
+
+
+def test_over_curvature_sign_and_guards():
+  from openpilot.selfdrive.carrot.k9_turn_memory import OVER_T, over_curvature
+  # 오른쪽으로 0.1rad/s로 도는데 길은 0.05rad/s만 → 오른쪽 회전이면 더 도는 것
+  z, r = [0.05 * 10.0 * (i / 32) ** 2 for i in range(33)], [0.1] * 33
+  assert abs(over_curvature(z, r, 4.0, "R") - 2 * 0.05 / 4.0) < 1e-6 and OVER_T < 0.5
+  assert over_curvature(z, r, 4.0, "L") < 0
+  assert over_curvature([], [], 4.0, "R") == over_curvature(z, r, 0.3, "R") == over_curvature(z, r, 4.0, "") == 0.0
+
+
+def test_cut_always_means_less_next_time():
+  for score, after in ((4, 2), (3, 2), (2, None), (1, -1)):
+    m = TurnMemory()
+    m.entries = [{"lat": LAT, "lon": LON, "hdg": 0.0, "side": "L", "s": score, "q": 1}]
+    _drive(m, over_at=60)
+    assert (m.entries[0]["s"] if m.entries else None) == after, score
+
+
+def _wind(m, side, d0, a0, a1, over, n=40):
+  sg, seen = (1.0 if side == "L" else -1.0), []
+  for k in range(n):
+    m.update(DT, LAT, LON, 0.0, 4.0, sg * (a0 + (a1 - a0) * k / n), False, 0.0, True, side, d0 - k * 0.2, over, True)
+    seen.append(m.early)
+  return seen
+
+
+def test_back_to_back_turns_are_judged_separately():
+  for second in ("L", "R"):
+    m = TurnMemory()
+    m.update(DT, LAT, LON, 0.0, 4.0, 0.0, False, 0.0, True, "L", 20.0, 0.0, True)
+    _wind(m, "L", 10.0, 0, 190, 0.0)                       # 첫 회전 정상, 많이 감음
+    _wind(m, "L", 2.0, 190, 0, 0.0)
+    assert _wind(m, second, 55.0, 0, 80, 0.02)[-1] == 0.0 and m.cut   # 바로 이어진 둘째 회전이 과하면 멈춤
+    m = TurnMemory()
+    m.update(DT, LAT, LON, 0.0, 4.0, 0.0, False, 0.0, True, "L", 20.0, 0.0, True)
+    _wind(m, "L", 10.0, 0, 190, 0.02)                      # 첫 회전이 과해 멈춤
+    assert m.cut and m.turn["cut"]
+    _wind(m, "L", 2.0, 190, 0, 0.0)
+    assert m.entries[0]["s"] == -1                         # 첫 회전 것으로 기억
+    m.entries = []
+    assert _wind(m, second, 55.0, 0, 80, 0.0)[-1] == 0.05 and not m.turn["cut"]   # 둘째 회전은 새로 시작
+
+
+def test_slow_unwind_nav_blink_and_log_only_mode():
+  m = TurnMemory()
+  m.update(DT, LAT, LON, 0.0, 4.0, 0.0, False, 0.0, True, "L", 20.0, 0.0, True)
+  _wind(m, "L", 10.0, 0, 150, 0.0)
+  _wind(m, "L", 2.0, 150, 110, 0.02, n=80)                 # 천천히 푸는 중
+  assert not m.cut
+  _wind(m, "L", 0.0, 110, 170, 0.02)
+  assert m.cut
+  m.update(DT, LAT, LON, 0.0, 4.0, 170.0, False, 0.0, True, "", 0.0, 0.0, True)   # 안내가 한 번 끊김
+  _wind(m, "L", 0.0, 170, 171, 0.0, n=3)
+  assert m.cut and m.early == 0.0
+  m = TurnMemory()
+  for k in range(60):
+    m.update(DT, LAT, LON, 0.0, 4.0, float(k), False, 0.0, True, "L", 5.0, 0.03, False, applied=False)
+  assert not m.cut and m.cut_t["L"] == 99.0                # 기록만(모드 1)이면 과함을 세지 않음
+
+
+def test_cut_then_long_stop_is_still_remembered():
+  m = TurnMemory()
+  m.update(DT, LAT, LON, 0.0, 4.0, 0.0, False, 0.0, True, "L", 20.0, 0.0, True)
+  _wind(m, "L", 10.0, 0, 40, 0.02)
+  assert m.cut
+  for _ in range(200):                                     # 10초 정지
+    m.update(DT, LAT, LON, 0.0, 0.0, 40.0, False, 0.0, True, "L", 2.0, 0.0, True)
+  _wind(m, "L", 2.0, 40, 190, 0.0)
+  _wind(m, "L", 0.0, 190, 0, 0.0)
+  assert m.entries[0]["s"] == -1

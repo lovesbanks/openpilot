@@ -85,7 +85,19 @@ static struct {
   CANPacket_t pkt;
 } k9_blinker;
 
+// ---- K9 옆 카메라: 계기판에 후측방 카메라 화면만 부름(깜빡이·화살표 신호는 보내지 않음)(2026-12-24) ----
+// 0x4BA byte 0: 1 = off, 2 = left, 3 = right (K9 rlog 00000201). Only byte 0 may differ from the car's own newest frame,
+// and only while the car itself says "off", so the driver's own turn signal always wins. Sent right behind the stock frame.
+#define K9_SIDECAM_MAX_AGE_US 1500000U   // stock is about 2 Hz
+static struct {
+  bool stock_valid, held;
+  uint8_t stock[8];
+  uint32_t stock_ts, held_ts;
+  CANPacket_t pkt;
+} k9_sidecam;
+
 static void k9_blinker_init(bool enabled) {
+  k9_sidecam = (__typeof__(k9_sidecam)){0};
   k9_blinker = (__typeof__(k9_blinker)){0};
   k9_blinker.enabled = enabled;
 }
@@ -116,6 +128,45 @@ static bool k9_blinker_fits(const CANPacket_t *msg, const uint8_t *stock) {
   return fits;
 }
 
+static bool k9_sidecam_allowed(uint32_t now) {
+  return k9_blinker.enabled && !relay_malfunction && (k9_blinker.drive || (k9_blinker.park && k9_blinker.still)) &&
+         (get_ts_elapsed(now, k9_blinker.gear_ts) <= K9_BLINKER_MAX_AGE_US) &&
+         (get_ts_elapsed(now, k9_blinker.wheel_ts) <= K9_BLINKER_MAX_AGE_US);
+}
+
+static bool k9_sidecam_fits(const CANPacket_t *msg, const uint8_t *stock) {
+  bool fits = (stock[0] == 1U) && ((GET_BYTE(msg, 0) == 2U) || (GET_BYTE(msg, 0) == 3U));
+  for (int i = 1; i < 8; i++) {
+    fits = fits && (GET_BYTE(msg, i) == stock[i]);
+  }
+  return fits;
+}
+
+static bool k9_sidecam_tx(const CANPacket_t *msg) {
+  uint32_t now = microsecond_timer_get();
+  bool ok = k9_sidecam_allowed(now) && k9_sidecam.stock_valid && (GET_BUS(msg) == 0) && (GET_LEN(msg) == 8) &&
+            (get_ts_elapsed(now, k9_sidecam.stock_ts) <= K9_SIDECAM_MAX_AGE_US) && k9_sidecam_fits(msg, k9_sidecam.stock);
+  if (ok) {
+    k9_sidecam.pkt = *msg;
+    k9_sidecam.held = true;
+    k9_sidecam.held_ts = now;
+    extern bool safety_tx_buffered_for_fwd;
+    safety_tx_buffered_for_fwd = true;   // held here, not queued: k9_blinker_rx_tx sends it
+  }
+  return ok;
+}
+
+static bool k9_sidecam_rx_tx(const CANPacket_t *to_push, CANPacket_t *to_send) {
+  uint32_t now = microsecond_timer_get();
+  bool send = k9_sidecam.held && k9_sidecam_allowed(now) && (GET_LEN(to_push) == 8) &&
+              (get_ts_elapsed(now, k9_sidecam.held_ts) < 150000U) && k9_sidecam_fits(&k9_sidecam.pkt, to_push->data);
+  k9_sidecam.held = false;
+  if (send) {
+    *to_send = k9_sidecam.pkt;
+  }
+  return send;
+}
+
 static void k9_blinker_rx(const CANPacket_t *to_push) {
   if (k9_blinker.enabled && (GET_BUS(to_push) == 0) && (GET_LEN(to_push) == 8)) {
     uint32_t now = microsecond_timer_get();
@@ -126,6 +177,12 @@ static void k9_blinker_rx(const CANPacket_t *to_push) {
       }
       k9_blinker.stock_valid = true;
       k9_blinker.stock_ts = now;
+    } else if (addr == 0x4BA) {
+      for (int i = 0; i < 8; i++) {
+        k9_sidecam.stock[i] = GET_BYTE(to_push, i);
+      }
+      k9_sidecam.stock_valid = true;
+      k9_sidecam.stock_ts = now;
     } else if (addr == 0x367) {  // LVR12 CF_Lvr_Gear, P = 0 (K9 rlog 000001f8)
       k9_blinker.park = (GET_BYTE(to_push, 4) & 0xFU) == 0U;
       k9_blinker.drive = (GET_BYTE(to_push, 4) & 0xFU) == 5U;   // D = 5 (K9 rlog)
@@ -174,6 +231,9 @@ static bool k9_blinker_tx(const CANPacket_t *msg) {
 
 static bool k9_blinker_rx_tx(const CANPacket_t *to_push, CANPacket_t *to_send) {
   bool send = false;
+  if ((GET_BUS(to_push) == 0) && (GET_ADDR(to_push) == 0x4BA)) {
+    send = k9_sidecam_rx_tx(to_push, to_send);
+  }
   if (k9_blinker.held && (GET_BUS(to_push) == 0) && (GET_ADDR(to_push) == 0x541)) {
     uint32_t now = microsecond_timer_get();
     k9_blinker.held = false;
@@ -364,6 +424,9 @@ static bool hyundai_tx_hook(const CANPacket_t *to_send) {
 
   if (addr == 0x541) {
     return k9_blinker_tx(to_send);
+  }
+  if (addr == 0x4BA) {
+    return k9_sidecam_tx(to_send);
   }
 
   if (hyundai_pedal_interceptor) {
@@ -618,15 +681,16 @@ static safety_config hyundai_init_carrot(bool legacy_car) {
         else ret = BUILD_SAFETY_CFG(hyundai_rx_checks, HYUNDAI_TX_MSGS);
     }
     if (k9_blinker.enabled) {
-        // same allowlist as above plus the parked turn-signal test frame
-        static CanMsg k9_tx_msgs[(sizeof(HYUNDAI_TX_MSGS) / sizeof(HYUNDAI_TX_MSGS[0])) + 1U];
-        if ((ret.tx_msgs_len + 1) <= (int)(sizeof(k9_tx_msgs) / sizeof(k9_tx_msgs[0]))) {
+        // same allowlist as above plus the turn-signal frame and the cluster side-camera frame
+        static CanMsg k9_tx_msgs[(sizeof(HYUNDAI_TX_MSGS) / sizeof(HYUNDAI_TX_MSGS[0])) + 2U];
+        if ((ret.tx_msgs_len + 2) <= (int)(sizeof(k9_tx_msgs) / sizeof(k9_tx_msgs[0]))) {
             for (int i = 0; i < ret.tx_msgs_len; i++) {
                 k9_tx_msgs[i] = ret.tx_msgs[i];
             }
             k9_tx_msgs[ret.tx_msgs_len] = (CanMsg){0x541, 0, 8};
+            k9_tx_msgs[ret.tx_msgs_len + 1] = (CanMsg){0x4BA, 0, 8};
             ret.tx_msgs = k9_tx_msgs;
-            ret.tx_msgs_len += 1;
+            ret.tx_msgs_len += 2;
         }
     }
     return ret;

@@ -413,7 +413,7 @@ class CarrotServ:
     # K9(12-24) 카메라가 차선을 놓치면 알리고 속도를 조금 낮춤. 0 끔, 1 알림만, 2 알림 + 속도
     self.k9CamPoorMode = self._get_int_param("K9CamPoorMode", 1)
     # K9(12-23 진욱님) 길 기억: 커브 속도·정지선·터널·톨게이트(0 끔, 1 기록만, 2 적용), 내리막 미리 감속
-    self.k9RoadModes = tuple(self._get_int_param(k, 1) for k in ("K9CurveMemMode", "K9StopMemMode", "K9TunnelMode", "K9TollMode"))
+    self.k9RoadModes = tuple(self._get_int_param(k, 1) for k in ("K9CurveMemMode", "K9StopMemMode", "K9TunnelMode", "K9TollMode", "K9BumpMode"))
     self.k9DownhillMode = self._get_int_param("K9DownhillMode", 1)
     self.k9StopObstacleMode = self._get_int_param("K9StopObstacleMode", 1)
     # K9: 고속도로·자동차전용도로(램프 포함) 커브 최저 속도(km/h). 0이면 끔(국도와 같은 최저 속도 사용).
@@ -1841,7 +1841,7 @@ class CarrotServ:
     """K9(12-23) 길 기억. (속도 상한 km/h, 까닭)을 돌려주고 self.k9_tunnel·self.k9_road_log를 정한다."""
     self.k9_tunnel, self.k9_road_log = False, ""
     try:
-      modes = getattr(self, "k9RoadModes", (0, 0, 0, 0))
+      modes = tuple(getattr(self, "k9RoadModes", (0, 0, 0, 0))) + (0,)
       if CS is None or max(modes) <= 0:
         return 250, ""
       from openpilot.selfdrive.carrot.k9_road_memory import RoadMemory
@@ -1865,7 +1865,9 @@ class CarrotServ:
         vgps = bool(nv.vehicle.virtualGps)
         if nv.guidanceCurrent.meta.present and int(nv.guidanceCurrent.turnType) == 121:
           tunnel_d = float(nv.guidanceCurrent.distanceM)
+      av = list(getattr(cc, 'angularVelocity', []))
       cap, why = rm.update(dt, dict(
+        bump_d=float(self.xSpdDist) if getattr(self, 'xSpdType', -1) == 22 and self.xSpdDist > 0 else None, shake=float(av[1]) if len(av) == 3 else None, m_bump=modes[4],
         lat=float(self.vpPosPointLat), lon=float(self.vpPosPointLon), hdg=float(self.bearing), v=float(CS.vEgo), k=abs(k), k_sign=1 if k > 0 else -1,
         angle=abs(float(CS.steeringAngleDeg)), gas=bool(CS.gasPressed), brake=bool(CS.brakePressed), cruise=bool(cc.longActive),
         lead_d=float(lead.dRel) if sm.alive['radarState'] and lead.status else None, highway=bool(highway),

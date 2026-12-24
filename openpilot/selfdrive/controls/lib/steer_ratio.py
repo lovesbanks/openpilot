@@ -39,3 +39,28 @@ def _base_steer_ratio(live_steer_ratio: float, steer_ratio_rate: float, custom_s
     steer_ratio_rate = DEFAULT_STEER_RATIO_RATE
 
   return max(live_steer_ratio * steer_ratio_rate * 0.01, MIN_STEER_RATIO)
+
+
+# K9(12-24): 조향비 자동 맞춤. 주행마다 차가 학습한 조향비가 13.55~14.14로 다르고, 직접 잰 값도 같은 쪽으로 움직임(주행 11번, 상관 0.65. 표본 적음)
+K9_SR_REF = 13.95                      # 로그 전체 학습값의 평균. 평균에서는 CustomSR 그대로
+K9_SR_RANGE = (0.97, 1.02)             # CustomSR의 -3% ~ +2%까지만(137이면 133~140)
+K9_SR_LOW_KPH = (30.0, 45.0)           # 이보다 느리면 CustomSR 아래로 안 내림(교차로에서 핸들이 덜 돌지 않게)
+K9_SR_SLEW = 0.0005                    # 1초에 0.05%씩. 핸들에서 느껴지지 않게
+
+
+class K9AutoSteerRatio:
+  """CustomSR에 곱하는 배율. 학습이 안 됐거나 이상하면 1.0(CustomSR 그대로)으로 천천히 돌아간다."""
+  def __init__(self, initial_ratio: float = 0.0):
+    self.initial = float(initial_ratio)
+    self.factor = 1.0
+
+  def update(self, dt: float, enabled: bool, live: float, valid: bool, v_ego: float = 30.0) -> float:
+    target = 1.0
+    if enabled and valid and math.isfinite(live) and 11.0 < live < 18.0 and abs(live - self.initial) > 0.15:   # 처음 값 그대로면 아직 학습 전
+      target = min(K9_SR_RANGE[1], max(K9_SR_RANGE[0], live / K9_SR_REF))
+    step = K9_SR_SLEW * max(0.0, min(dt, 0.1))
+    self.factor += max(-step, min(step, target - self.factor))
+    if self.factor < 1.0:
+      lo, hi = K9_SR_LOW_KPH
+      return 1.0 + (self.factor - 1.0) * min(1.0, max(0.0, (abs(v_ego) * 3.6 - lo) / (hi - lo)))
+    return self.factor

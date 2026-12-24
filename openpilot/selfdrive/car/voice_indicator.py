@@ -18,7 +18,10 @@ def set_lane_change_blinkers(cc, meta):
 
 def set_k9_blinkers(cc, meta, fresh):
   """K9(12-22): 깜빡이는 desire_helper가 정한 것(desireLog의 K9BL)만 쓴다. 운전자가 켠 깜빡이로 대기 중인 상태는 넣지 않음."""
-  mark = meta.desireLog.split(" |K9BL:", 1)[1][:1] if fresh and " |K9BL:" in meta.desireLog else ""
+  # 옆 카메라 요청(K9SC)도 같은 자리로 전달. K9SideCam이 켜져 있으면 carcontroller가 깜빡이 신호는 보내지 않는다.
+  text = meta.desireLog if fresh else ""
+  key = " |K9BL:" if " |K9BL:" in text else " |K9SC:"
+  mark = text.split(key, 1)[1][:1] if key in text else ""
   cc.leftBlinker, cc.rightBlinker = mark == "L", mark == "R"
 
 

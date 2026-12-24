@@ -126,6 +126,8 @@ def _fsm(nochange=1, blinker=None, on=(20, 200), torque=0.0, torque_on=(60, 70),
   h.laneLineCheck = side_kw.pop("llc", 0)
   lane_exist = side_kw.pop("lane_exist", 40)
   h.k9BlinkerNoChange, h.k9AutoBlinker = nochange, autobl
+  h.k9BlinkerChange = side_kw.pop("change", 0)
+  hook = side_kw.pop("hook", None)
   starts, prev = [], LaneChangeState.off
   for i in range(n):
     for s in (h.left, h.right):
@@ -145,6 +147,8 @@ def _fsm(nochange=1, blinker=None, on=(20, 200), torque=0.0, torque_on=(60, 70),
             latEnabled=True, gearShifter='drive', steerFaultTemporary=False, steerFaultPermanent=False)
     idx = 1 if cmd_at is not None and i >= cmd_at else 0
     cm = NS(atcType=atc(i) if callable(atc) else atc, carrotCmdIndex=idx, carrotCmd="LANECHANGE" if idx else "", carrotArg="LEFT", xDistToTurn=300, nRoadLimitSpeed=30, xTurnInfo=0)
+    if hook:
+      hook(h)
     h.update(cs, NS(), True, 0.0, cm, NS(leadsLeft=[], leadsRight=[]))
     if h.lane_change_state == LaneChangeState.laneChangeStarting and prev != LaneChangeState.laneChangeStarting:
       starts.append(i)
@@ -348,3 +352,60 @@ def test_blinker_first_only_when_the_lamp_is_really_sent():
     for _ in range(400):
       dh._update_params_periodic()
     assert (dh.k9AutoBlinker, dh.k9BlinkerNoChange) == want, (auto, park, nochange)
+
+
+def test_side_cam_request_is_separate_from_blinker():
+  dh = _dh(0)
+  dh.k9SideCam = 1
+  dh.lane_change_state, dh.lane_change_direction = LaneChangeState.laneChangeStarting, LaneChangeDirection.left
+  assert dh._k9_blinker_side(_cs(), _cm(), True) == BLINKER_LEFT
+  dh.k9SideCam = 0
+  assert dh._k9_blinker_side(_cs(), _cm(), True) == BLINKER_NONE
+  for prompt, want in (("return:laneRight", BLINKER_RIGHT), ("slow:laneLeft", BLINKER_LEFT), ("", BLINKER_NONE)):
+    dh.k9Prompt, dh._k9_prompt_frames = prompt, 10
+    assert dh._k9_cam_prompt_side(True) == want
+    assert dh._k9_cam_prompt_side(False) == BLINKER_NONE
+  cc = NS(leftBlinker=False, rightBlinker=False)
+  set_k9_blinkers(cc, NS(desireLog="x |K9SC:R |K9XM:a"), True)
+  assert (cc.leftBlinker, cc.rightBlinker) == (False, True)
+
+
+def test_blinker_lane_change_is_back_as_an_option():
+  """K9BlinkerLaneChange: 0이면 지금처럼 반응 없음, 1이면 깜빡이만으로 옛날과 같은 때 한 번 옮김."""
+  old = _fsm(0, "left")
+  assert _fsm(1, "left", change=0) == []
+  assert _fsm(1, "left", change=1) == old and _fsm(1, "right", change=1) == _fsm(0, "right")
+  assert len(_fsm(1, "left", change=1, on=(20, 900), n=900)) == 1               # 계속 켜 둬도 한 차로만
+  assert _fsm(1, "left", change=1, lane_change_available=False, lane_change_available_geom=False) == []
+  assert _fsm(1, "left", change=1, need_torque=1) == []
+
+  def waiting(h):                                                               # 추월을 기다리는 중: 추월 쪽 확인을 따름
+    h._k9_lead_avoid = h._k9_avoid_auto = lambda *a: None
+    h.k9Prompt, h._k9_prompt_frames = "slow:laneLeft", 50
+  assert _fsm(1, "left", change=1, hook=waiting) == []
+
+  def slow_lead(h):                                                             # 알림이 아직 없어도 느린 앞차가 있으면 추월로 봄
+    h._k9_lead_avoid = lambda *a: setattr(h, "_k9_lever_wait", True)
+  assert _fsm(1, "left", change=1, hook=slow_lead) == []
+
+  def gave_up(h):                                                               # 합류를 포기해도 그 깜빡이로는 그냥 옮기지 않음
+    h._k9_merge_lamp = h._k9_merge_lamp or h.left.lane_exist_count.counter > 0
+  assert _fsm(1, "left", change=1, hook=gave_up) == []
+
+
+def test_blinker_lane_change_param():
+  class P:
+    def __init__(self, **kw):
+      self.kw = kw
+
+    def get_int(self, k):
+      return self.kw.get(k, 0)
+
+    def __getattr__(self, n):
+      return lambda *a, **k: 0
+  for kw, want in ((dict(), 0), (dict(K9BlinkerLaneChange=1), 1), (dict(K9BlinkerLaneChange=1, K9OvertakeLever=1), 1),
+                   (dict(K9BlinkerLaneChange=1, K9AutoBlinker=2, K9BlinkerParkOk=2), 0)):
+    dh = DesireHelper()
+    dh.params, dh.frame = P(**kw), 0
+    dh._update_params_periodic()
+    assert dh.k9BlinkerChange == want, kw

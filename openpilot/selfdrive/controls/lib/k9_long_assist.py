@@ -5,7 +5,8 @@
 - 정체 꼬리: 앞차보다 더 앞의 차(레이더로 0.5초 이상 이어서 봄)가 우리보다 시속 25 넘게 느리면 앞차가 줄이기 전에 가속을 멈추고 살짝 줄임.
   멈춰 있는 물체는 표지판·고가와 구별할 수 없어 '움직이던 것'만 봄.
 - 앞차 출발: 멈춰 있다가 앞차가 1m 넘게 움직이면 앞차 속도에 맞춰 조금 더 힘 있게 출발(1.8초까지).
-- 내리막: 내리막 기울기만큼 가속 상한을 낮춤."""
+- 내리막: 내리막 기울기만큼 가속 상한을 낮춤.
+- 멀리 있는 느린 앞차(12-24): 앞차로 인정되기 전(보통 105m쯤)이라도 레이더에 우리 길 위의 느린 차가 0.8초 넘게 보이면 가속을 멈추고 미리 살살 줄임(-0.5까지)."""
 import math
 
 G = 9.81
@@ -13,6 +14,10 @@ CUT_D = (7.0, 45.0)                                      # 이보다 가까우�
 CUT_CLOSE_RATE, CUT_CLOSE_S, CUT_MOVED = 0.30, 0.5, 0.5
 CUT_NEAR_LINE, CUT_ON_LINE, CUT_ON_S = 1.05, 0.6, 0.3   # 차 가운데에서 우리 차선까지(m). 0.9쯤이면 바퀴가 차선에 닿음
 JAM_SLOWER, JAM_NEED, JAM_S = 25 / 3.6, 0.6, 0.5
+# 로그(12-24): 화물차는 레이더에 150m부터 보이는데 105m쯤에서야 앞차로 인정돼 -1.2까지 밟음. 0.5면 -0.8로 줄고 더 세게 해도 같음(시뮬레이션)
+FAR_V, FAR_VMIN, FAR_CLOSE = 70 / 3.6, 30 / 3.6, 12 / 3.6   # 우리 속도, 앞차 최소 속도(멈춘 물체는 표지판일 수 있어 제외), 다가가는 속도
+FAR_D, FAR_W = (85.0, 165.0), 1.2                            # 길 가운데 1.2m 안에 있어야 처음 확인. 85m 안쪽은 카메라가 이미 앞차로 잡음
+FAR_S, FAR_LOST_S, FAR_MAX, FAR_GAP_S = 0.8, 3.0, 0.5, 1.7
 START_MOVE_M, START_MAX_S, START_V = 1.0, 1.8, 0.8
 
 
@@ -108,6 +113,76 @@ class JamWatch:
     return self.limit
 
 
+def path_y(d, xs, ys):
+  """모델이 갈 길의 옆 위치(오른쪽 +). 길 끝보다 멀면 None."""
+  if len(xs) < 2 or len(xs) != len(ys) or d > xs[-1]:
+    return None
+  lo, hi = 0, len(xs) - 1
+  while hi - lo > 1:
+    mid = (lo + hi) // 2
+    lo, hi = (mid, hi) if xs[mid] <= d else (lo, mid)
+  return ys[lo] + (ys[hi] - ys[lo]) * (d - xs[lo]) / max(1e-3, xs[hi] - xs[lo])
+
+
+def far_hold_width(d):
+  """확인된 뒤 허용하는 옆 오차. 멀수록 굽은 길에서 모델 길이 어긋나므로 넓게(60m 1.2 → 120m 3.0)."""
+  return 1.2 + 1.8 * min(1.0, max(0.0, (d - 60.0) / 60.0))
+
+
+class FarLeadWatch:
+  def __init__(self):
+    self.reset()
+
+  def reset(self):
+    self.t = {}           # 번호 → [이어 본 시간, 마지막 본 뒤 시간]
+    self.car = None       # 확인된 앞차 [거리, 속도, 마지막 본 뒤 시간, 옆으로 벗어난 시간]
+
+  def update(self, dt, v, lead, points, xs, ys):
+    """lead: 지금 인정된 앞차 (d, v) 또는 None. points: [(번호, d, 옆 왼쪽+, 상대속도)]. 돌려주는 값: 가속 상한 또는 None."""
+    if v < FAR_V - (3.0 if self.car else 0.0):
+      self.reset()
+      return None
+    if self.car is not None:
+      self.car[0] += (self.car[1] - v) * dt
+      self.car[2] += dt
+    near, seen = None, set()
+    for oid, d, y, vr in points:
+      vl = v + vr
+      if not 45.0 < d < FAR_D[1] or vl < FAR_VMIN:
+        continue
+      py = path_y(d, xs, ys)
+      if py is None:
+        continue
+      off = abs(y + py)
+      if self.car is not None and abs(d - self.car[0]) < 12.0 and abs(vl - self.car[1]) < 3.0 and off < 5.0:
+        if near is None or off < near[2]:
+          near = (d, vl, off)
+      if off < FAR_W and vr < -FAR_CLOSE and d > FAR_D[0]:
+        seen.add(oid)
+        s = self.t.setdefault(oid, [0.0, 0.0])
+        s[0], s[1] = s[0] + dt, 0.0
+        if s[0] >= FAR_S and (self.car is None or d < self.car[0] - 12.0):
+          self.car, near = [d, vl, 0.0, 0.0], (d, vl, off)
+    for oid in list(self.t):
+      if oid not in seen:
+        self.t[oid][1] += dt
+        if self.t[oid][1] > 0.3:
+          del self.t[oid]
+    c = self.car
+    if c is None:
+      return None
+    if near is not None:
+      c[0], c[1], c[2] = near[0], c[1] + (near[1] - c[1]) * min(1.0, dt / 0.3), 0.0
+      c[3] = max(0.0, c[3] + (dt if near[2] > far_hold_width(near[0]) else -dt))
+    # 앞차로 인정됐거나(원래 추종이 맡음), 오래 안 보이거나, 옆 차로로 벗어났거나, 더 다가가지 않으면 그만
+    if c[2] > FAR_LOST_S or c[3] > 0.7 or v - c[1] < 1.5 or c[0] < 45.0 or (lead is not None and lead[0] < c[0] + 8.0 and lead[1] < c[1] + 2.0):
+      self.car = None
+      return None
+    dv = v - c[1]
+    need = dv * dv / 2.0 / max(10.0, c[0] - 6.0 - FAR_GAP_S * c[1])
+    return -min(FAR_MAX, max(0.15, need + 0.05)) if need > 0.08 else 0.0
+
+
 class StartBoost:
   def __init__(self):
     self.stop_d = None    # 멈춰 있을 때 앞차까지 거리
@@ -145,14 +220,16 @@ def downhill_accel_max(limit, pitch_deg):
 class LongAssist:
   """longitudinal_planner가 매 주기 부름. 모드: 0 끔, 1 기록만, 2 적용."""
   def __init__(self):
-    self.cut, self.jam, self.start = CutInWatch(), JamWatch(), StartBoost()
+    self.cut, self.jam, self.start, self.far = CutInWatch(), JamWatch(), StartBoost(), FarLeadWatch()
     self.pitch = None
+    self.far_limit = self.far_now = None
     self.modes = {}
     self.state = ""
 
   def limits(self, dt, sm):
     """(가속 상한 낮춤 값 또는 None, 내리막 기울기)."""
     out, notes = None, []
+    self.far_limit = None
     cs, rs, md = sm['carState'], sm['radarState'], sm['modelV2']
     v = float(cs.vEgo)
     ned = sm['carControl'].orientationNED
@@ -175,8 +252,44 @@ class LongAssist:
         notes.append(f"JAM{lim:.1f}")
         if self.modes["K9JamMode"] >= 2:
           out = lim if out is None else min(out, lim)
+    if self.modes.get("K9FarLeadMode", 0) > 0:
+      try:
+        l1, lt = rs.leadOne, sm['liveTracks']
+        if cs.leftBlinker or cs.rightBlinker or int(md.meta.laneChangeState.raw) != 0 or not sm.alive['liveTracks']:
+          self.far.reset()
+          lim = None
+        else:
+          # 같은 레이더 묶음을 두 번 세도 시간만 더해지므로 문제없음(계획 주기 0.05초, 레이더 0.05초)
+          lim = self.far.update(dt, v, (float(l1.dRel), float(l1.vLead)) if l1.status else None,
+                                [(int(q.trackId), float(q.dRel), float(q.yRel), float(q.vRel)) for q in lt.points if q.dRel > 45.0] if v > 60 / 3.6 else [],
+                                list(md.position.x), list(md.position.y))
+        if lim is not None:
+          notes.append(f"FAR{lim:.2f}")
+          if self.modes["K9FarLeadMode"] >= 2:
+            out = 0.0 if out is None else min(out, 0.0)     # 여기서는 가속만 멈추고, 감속은 far_apply가 천천히 얹음
+            self.far_limit = lim
+      except Exception:                                    # 여기서 난 오류가 끼어들기·정체 꼬리까지 끄지 않게
+        self.far.reset()
+        self.far_limit = None
     self.state = "/".join(notes)
     return out
+
+  def far_apply(self, dt, target, ok):
+    """멀리 있는 느린 앞차용 감속 상한을 천천히(0.6m/s³) 얹은 목표 가속도. 원래 목표보다 올리는 일은 없음."""
+    if not ok or self.far_limit is None:
+      if ok and self.far_now is not None:       # 앞차로 인정된 뒤에는 천천히 풀어 원래 추종에 넘김
+        self.far_now += 1.0 * dt
+        if self.far_now < target:
+          return self.far_now
+      self.far_now = None
+      return target
+    if self.far_now is None:
+      self.far_now = max(self.far_limit, min(0.3, target))   # 이미 더 세게 줄이던 중이면 그 값을 붙잡지 않음
+    if self.far_now > self.far_limit:
+      self.far_now = max(self.far_limit, self.far_now - 0.6 * dt)
+    else:
+      self.far_now = min(self.far_limit, self.far_now + 1.0 * dt)
+    return min(target, self.far_now)
 
   def accel_max(self, limit):
     if self.modes.get("K9DownhillMode", 0) >= 2 and self.pitch is not None:

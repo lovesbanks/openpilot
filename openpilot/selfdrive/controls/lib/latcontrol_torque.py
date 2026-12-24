@@ -34,6 +34,19 @@ LOW_SPEED_Y_NN = [12, 3, 1, 0]
 LAT_PLAN_MIN_IDX = 5
 K9_NO_OUTWARD_LAT_ACCEL = 3.0  # m/s^2 (K9NoOutwardCorr)
 
+# K9(12-24 진욱님): 빠를 때만 미리 넣는 핸들 힘을 줄임(K9LatAccelHigh). 로그 282분: 핸들 힘 1에 차가 옆으로 도는 정도가
+# 시속 30 아래 1.7~1.9, 시속 45 이상 약 4 → 계수 하나(1.9)로는 빠를 때 힘이 남아 커브에서 목표보다 5~7% 더 돌고, 보정이 거꾸로 밀고 있었음.
+# 보정하는 힘(P·I)과 느릴 때는 그대로 둠.
+K9_LAT_HIGH_V = [30 / 3.6, 60 / 3.6]
+
+
+def k9_ff_factor(v_ego, base, high):
+  """미리 넣는 힘에 쓸 횡가속 계수. high가 0이거나 base보다 작으면 base 그대로."""
+  if not base < high <= 4.0:
+    return base
+  return float(np.interp(v_ego, K9_LAT_HIGH_V, [base, high]))
+
+
 def get_predicted_lateral_jerk(lat_accels, t_diffs):
   # compute finite difference between subsequent model_data.acceleration.y values
   # this is just two calls of np.diff followed by an element-wise division
@@ -95,6 +108,7 @@ class LatControlTorque(LatControl):
     self.params = Params()
     self.lateralTorqueCustom = self.params.get_int("LateralTorqueCustom")
     self.k9_no_outward = self.params.get_int("K9NoOutwardCorr") > 0
+    self.k9_lat_high = self.params.get_int("K9LatAccelHigh") * 0.001
     self.latAccelFactor_default = self.torque_params.latAccelFactor
     self.latAccelOffset_default = self.torque_params.latAccelOffset
     self.friction_default = self.torque_params.friction
@@ -171,6 +185,7 @@ class LatControlTorque(LatControl):
     self.frame += 1
     if self.frame % 10 == 0:
       self.k9_no_outward = self.params.get_int("K9NoOutwardCorr") > 0
+      self.k9_lat_high = self.params.get_int("K9LatAccelHigh") * 0.001
       lateralTorqueCustom = self.params.get_int("LateralTorqueCustom")
       if lateralTorqueCustom > 0:
         self.torque_params.latAccelFactor = self.params.get_float("LateralTorqueAccelFactor")*0.001
@@ -313,6 +328,9 @@ class LatControlTorque(LatControl):
         ff = self.torque_from_lateral_accel(LatControlInputs(gravity_adjusted_lateral_accel, roll_compensation, CS.vEgo, CS.aEgo), self.torque_params,
                                             friction_input, lateral_accel_deadzone, friction_compensation=True,
                                             gravity_adjusted=True)
+        if self.lateralTorqueCustom > 0:
+          k9_base = float(self.torque_params.latAccelFactor)
+          ff += gravity_adjusted_lateral_accel * (1.0 / k9_ff_factor(CS.vEgo, k9_base, self.k9_lat_high) - 1.0 / k9_base)
 
       # K9(kan-sky 포크 9189954): 목표 곡률이 옆가속 한계로 잘렸거나 큰 옆가속(3m/s² 넘음, 로터리·루프 램프) 중에
       # 차가 같은 방향으로 목표보다 더 돌고 있으면 바깥으로 미는 보정은 하지 않음(도로 따라 돌던 차가 밀려 언더스티어 방지)

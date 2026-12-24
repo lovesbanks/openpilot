@@ -51,7 +51,7 @@ def test_exit_memory_approach_speed():
   entries = [{"lat": 34.98753, "lon": 127.512558, "hdg": 101.0, "side": "R", "dist": 100.0, "n": 1}]
   # 저장 지점 약 500m 앞(서쪽), 남은 거리 600m → 같은 나들목
   got = approach_speed_kph(entries, 34.98753, 127.512558 - 0.0055, 100.0, "R", 600.0)
-  assert got is not None and abs(got[0] - 60.0) < 1e-6 and got[1] == 100.0
+  assert got is not None and abs(got[0] - 55.0) < 1e-6 and got[1] == 100.0
   assert approach_speed_kph(entries, 34.98753, 127.512558 - 0.0055, 100.0, "L", 600.0) is None      # 반대쪽
   assert approach_speed_kph(entries, 34.98753, 127.512558 - 0.0055, 280.0, "R", 600.0) is None      # 반대 방향
   assert approach_speed_kph(entries, 34.90, 127.512558, 100.0, "R", 600.0) is None                  # 다른 곳(약 10km)

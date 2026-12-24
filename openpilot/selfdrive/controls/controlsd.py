@@ -25,9 +25,10 @@ from openpilot.selfdrive.controls.lib.latcontrol import LatControl, MIN_LATERAL_
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, STEER_ANGLE_SATURATION_THRESHOLD
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
-from openpilot.selfdrive.controls.lib.longcontrol import LongControl
+from openpilot.selfdrive.controls.lib.longcontrol import LongControl, LongCtrlState
 from openpilot.selfdrive.controls.lib.carrot_cruise import candidate as carrot_cruise_candidate
-from openpilot.selfdrive.controls.lib.steer_ratio import resolve_vehicle_model_steer_ratio
+from openpilot.selfdrive.controls.lib.k9_grade_comp import GradeComp
+from openpilot.selfdrive.controls.lib.steer_ratio import K9AutoSteerRatio, resolve_vehicle_model_steer_ratio
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
 
 
@@ -80,6 +81,10 @@ class Controls:
     self.k9_entry_lead = None       # K9(12-22): 커브 진입 선행 조향(LatEntryLead, 기본 0 = 끔)
     self.k9_lat_limits = None       # 옆가속·저크 한도(LatAccelMaxLow/High, LatJerkMax)
     self.k9_sr_high = 100.0         # 속도별 조향비(SteerRatioHighSpeedRate, 100 = 변화 없음)
+    self.k9_sr_auto_on = False
+    self.k9_grade_on = False
+    self.k9_grade = GradeComp()       # K9(12-24): 오르막·내리막 가감속 자동 보정(K9GradeComp)
+    self.k9_sr_auto = K9AutoSteerRatio(self.CP.steerRatio)   # K9(12-24): 조향비 자동 맞춤(K9SrAuto)
     self.k9_lat_frame = 0
     self.lateral_startup = LateralStartupGate()
     self.lateral_started = False
@@ -132,7 +137,8 @@ class Controls:
     # Invalid persisted rates still fall back to the unscaled learned ratio.
     sr = resolve_vehicle_model_steer_ratio(lp.steerRatio,
                                            self.params.get_float("SteerRatioRate"),
-                                           self.params.get_float("CustomSR"), self.k9_sr_high, CS.vEgo)
+                                           self.params.get_float("CustomSR") * self.k9_sr_auto.update(DT_CTRL, self.k9_sr_auto_on, lp.steerRatio, bool(lateral_ready and getattr(lp, "steerRatioValid", False)), CS.vEgo),
+                                           self.k9_sr_high, CS.vEgo)
     self.VM.update_geometry(getattr(lp, "centerToFrontRatio", 0.0))
     self.VM.update_params(x, sr)
 
@@ -196,6 +202,17 @@ class Controls:
     accel, aTarget, jerk = self.LoC.update(CC.longActive, CS, long_plan, pid_accel_limits, t_since_plan, self.sm['radarState'], parallax)
     actuators.parallaxActive = parallax is not None
     actuators.longControlState = self.LoC.long_control_state
+    try:
+      lead = self.sm['radarState'].leadOne
+      k9_ned = self.calibrated_pose.orientation.xyz.tolist() if self.calibrated_pose is not None else []
+      k9_ok = (self.k9_grade_on and CC.longActive and self.LoC.long_control_state == LongCtrlState.pid and parallax is None
+               and self.CP.openpilotLongitudinalControl and not CS.gasPressed and not CS.brakePressed and CS.softHoldActive == 0 and not long_plan.shouldStop)
+      k9_add = self.k9_grade.update(DT_CTRL, k9_ok, float(accel), CS.vEgo, k9_ned, float(lead.dRel) if lead.status else None,
+                                    CC.longActive and not CS.gasPressed and not CS.brakePressed)
+      if k9_add != 0.0:
+        accel = min(max(float(accel) + k9_add, min(float(accel), pid_accel_limits[0])), max(float(accel), pid_accel_limits[1]))
+    except Exception:
+      self.k9_grade.reset()
     actuators.accel = float(accel)
     actuators.aTarget = float(aTarget)
     actuators.jerk = float(jerk)
@@ -251,6 +268,14 @@ class Controls:
         self.k9_sr_high = float(self.params.get_int("SteerRatioHighSpeedRate"))
       except Exception:
         self.k9_sr_high = 100.0
+      try:
+        self.k9_grade_on = self.params.get_int("K9GradeComp") > 0
+      except Exception:
+        self.k9_grade_on = False
+      try:
+        self.k9_sr_auto_on = self.params.get_int("K9SrAuto") > 0
+      except Exception:
+        self.k9_sr_auto_on = False
     self.k9_lat_frame += 1
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll,
                                                                *self.k9_lat_limits)

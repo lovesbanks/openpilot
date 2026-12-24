@@ -111,7 +111,7 @@ def test_camera_alert():
   assert go(c, 30.0, 0.1)[0] is False                                         # 20초까지만
 
 
-def _full(mode=2, cam=2, prob=0.95, n=700, blind=lambda i, st: False, against=None, turn=(-1, 0)):
+def _full(mode=2, cam=2, prob=0.95, n=700, blind=lambda i, st: False, against=None, turn=(-1, 0), ask=None):
   """desire_helper.update 전체: 맨 오른쪽 차로 → 새 차로와 합류 차 → 왼쪽으로 → 돌아옴."""
   import openpilot.selfdrive.controls.lib.desire_helper as dh
   S, D = dh.LaneChangeState, dh.LaneChangeDirection
@@ -121,10 +121,15 @@ def _full(mode=2, cam=2, prob=0.95, n=700, blind=lambda i, st: False, against=No
   h._check_desire_state = lambda *a: None
   h.laneChangeNeedTorque, h.laneChangeBsd, h.laneLineCheck = 0, 0, 2
   h.k9BlinkerNoChange, h.k9AutoBlinker, h.k9MergeYieldMode, h.k9CamPoorMode = 1, 1, mode, cam
+  if ask:                                     # K9OvertakeLever: 답하지 않은 추월 알림을 흉내 냄
+    h.k9OvertakeLever, h.k9AutoBlinker, h._k9_lead_avoid = 1, 0, lambda *a: None
   starts, logs, prev, began = [], [], S.off, 0
   for i in range(n):
     st = h.lane_change_state
     b = blind(i, st)
+    if ask and ask(i, st):
+      h.k9Prompt, h._k9_prompt_frames = "slow:laneLeft", 5
+      h.k9_lead_avoid.ret = {'phase': 'going', 'dir': 'laneLeft', 'gap': 50.0, 'vlead': 22.0, 't': 0.0}
     for s in (h.left, h.right):
       s.lane_available, s.edge_available, s.side_object_detected = True, False, False
       s.bsd_hold_counter = 1 if b else 0
@@ -167,6 +172,18 @@ def test_full_flow():
   assert _full(mode=0)[0] == [] and not any("K9MY" in q for q in _full(mode=0)[1])
   assert _full(turn=(4, 2000))[0] == []                                      # 내 출구가 2km 앞: 오른쪽 차로를 지킴
   assert _full(blind=lambda i, s: True)[0] == []
+
+
+def test_unanswered_overtake_prompt_does_not_stop_yield():
+  """K9OvertakeLever: 깜빡이로 답하지 않은 추월 알림이 떠 있어도 비켜 주고, 돌아옴. 비켜 준 것을 추월로 세지 않음."""
+  import openpilot.selfdrive.controls.lib.desire_helper as dh
+  off = dh.LaneChangeState.off
+  base = _full()[0]
+  st, _, h = _full(ask=lambda i, s: 80 <= i < 160 and s == off)               # 비켜 주기 직전에 알림
+  assert [d for _, d in st] == ['L', 'R'] and st[0][0] <= base[0][0] + 5, (base, st)
+  assert h.k9_lead_avoid.ret is None and h.k9_lead_avoid.pending is None and h.k9_lead_avoid.slow_cool > 0.0
+  st, _, _ = _full(ask=lambda i, s: 260 <= i < 460 and s == off)              # 왼쪽 차로에 있는 동안 알림
+  assert [d for _, d in st] == ['L', 'R'], st
 
 
 def test_full_stops_for_a_car_or_the_driver():

@@ -158,3 +158,60 @@ def test_parked_test_result_decides_auto_blinker():
   assert Params().get_int("K9BlinkerParkOk") == 1
   Params().put_int("K9BlinkerParkOk", 0)
   assert _run(0, wheel=20) == [] and Params().get_int("K9BlinkerParkOk") == 0
+
+
+def _side_cam(mode, gear=5, left=False, lever=False, blind=False, auto=0, park_ok=0, wheel=900):
+  """실제 차 인터페이스로: (0x4BA로 보낸 첫 바이트들, 깜빡이 신호 수)."""
+  P = Params()
+  P.put_int("K9SideCam", mode)
+  P.put_int("K9AutoBlinker", auto)
+  P.put_int("K9BlinkerParkOk", park_ok)
+  CI = _interface(CAR.KIA_K9)[0].__class__
+  CP = CI.get_non_essential_params(CAR.KIA_K9)
+  CP.enableBsm = True
+  ci = CI(CP)
+  c = structs.CarControl()
+  c.leftBlinker = left
+  cc, t, cam, lamp = c.as_reader(), 0, [], 0
+  for i in range(300):
+    t += 10_000_000
+    msgs = [(0x386, wheel.to_bytes(2, 'little') * 4, 0), (0x367, bytes([0, 0, 0, 0, gear, 0, 0, 0]), 0)]
+    if i % 5 == 0:
+      msgs.append((0x58b, bytes([0, 1 if blind else 0]) + bytes(6), 0))
+    if i % 10 == 0:
+      stock = bytearray(IDLE)
+      if lever:
+        stock[5] |= 0x04
+        stock[2] |= 0x08
+      msgs.append((CGW1, bytes(stock), 0))
+    ci.update([(t, msgs)])
+    _, out = ci.apply(cc, t)
+    cam += [m[1][0] for m in out if m[0] == 0x4BA]
+    lamp += sum(m[0] == CGW1 for m in out)
+  for k in ("K9SideCam", "K9AutoBlinker", "K9BlinkerParkOk"):
+    P.put_int(k, 0)
+  return cam, lamp
+
+
+def test_side_cam_never_sends_the_turn_signal():
+  assert _side_cam(0, left=True) == ([], 0)
+  cam, lamp = _side_cam(1, left=True, auto=2, park_ok=2)      # 깜빡이 자동이 켜져 있어도 카메라만
+  assert len(cam) > 20 and set(cam) == {2} and lamp == 0
+  assert _side_cam(1) == ([], 0)
+  assert set(_side_cam(2)[0]) == {2} and set(_side_cam(3)[0]) == {3}
+  assert set(_side_cam(2, gear=0, wheel=0)[0]) == {2}         # P단에서 확인
+  assert len(_side_cam(2, gear=7)[0]) <= 1                    # R (첫 신호를 읽기 전 한 번은 판다가 막음)
+  assert len(_side_cam(2, lever=True)[0]) <= 3                # 레버를 켜면 순정에 맡김
+
+
+def test_side_cam_follows_blind_spot_warning():
+  cam, lamp = _side_cam(1, blind=True)
+  assert len(cam) > 20 and set(cam) == {2} and lamp == 0
+
+
+def test_parked_blinker_test_is_off_while_side_cam_is_on():
+  Params().put_int("K9SideCam", 2)
+  try:
+    assert _run(0) == []                                      # 주차 깜빡이 시험(화살표)도 안 나감
+  finally:
+    Params().put_int("K9SideCam", 0)

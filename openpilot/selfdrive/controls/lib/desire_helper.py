@@ -34,7 +34,7 @@ from openpilot.selfdrive.controls.lib.desire_lib.k9_color_road import ColorRoad 
 from openpilot.selfdrive.controls.lib.desire_lib.k9_merge import MergeAssist  # K9
 from openpilot.selfdrive.controls.lib.desire_lib.k9_merge_yield import CamPoor, MergeYield  # K9(12-24)
 from openpilot.selfdrive.carrot.k9_exit_memory import ExitMemory  # K9
-from openpilot.selfdrive.carrot.k9_turn_memory import TurnMemory  # K9
+from openpilot.selfdrive.carrot.k9_turn_memory import TurnMemory, over_curvature  # K9
 from openpilot.selfdrive.controls.lib.desire_lib.k9_gap import target_gap_clear  # K9
 from openpilot.selfdrive.carrot.k9_noo import NooObserver, side_traffic, navi_exit_state, exit_keep_block  # K9
 from openpilot.selfdrive.carrot.k9_noo import HAND_TOWARD_S as K9_NOO_HAND_TOWARD_S, HAND_TOWARD_MAX_ANGLE as K9_NOO_HAND_MAX_ANGLE, FAR_DIST_M as K9_NOO_FAR_DIST_M  # K9(12-21)
@@ -350,7 +350,12 @@ class DesireHelper:
     self.k9OvertakeFast = 0
     self._k9_model = None
     self.k9AutoBlinker = 0          # 1: 차가 스스로 옮기거나 돌 때 깜빡이 요청(K9BL 표시)
+    self.k9BlinkerChange = 0        # 1: 운전자가 깜빡이만 켜도 그쪽으로 차로를 바꿈(12-24 되살림, 기본 끔)
+    self._k9_lever_wait = False     # 왼쪽 깜빡이가 '추월'로 쓰이는 중(느린 앞차가 있음)
+    self._k9_merge_lamp = False     # 합류하려고 켠 깜빡이(꺼질 때까지)
     self.k9BlinkerNoChange = 0      # 1: 운전자 깜빡이만으로는 차로를 바꾸지 않음
+    self.k9SideCam = 0              # 1~3: 계기판 옆 카메라(K9SC 표시). 깜빡이와 별개
+    self.k9OvertakeLever = 0        # 1: 추월은 진욱님이 왼쪽 깜빡이를 켰을 때만, 복귀는 깜빡이 없이 스스로
     self._k9_bl_turn = BLINKER_NONE
     self._k9_bl_turned = False
     self._k9_bl_hold = 0.0
@@ -440,10 +445,11 @@ class DesireHelper:
       except Exception:
         self.k9MergeYieldMode = self.k9CamPoorMode = 0
       try:
+        self.k9SideCam = self.params.get_int("K9SideCam")
         self.k9AutoBlinker = self.params.get_int("K9AutoBlinker")
         self.k9BlinkerNoChange = self.params.get_int("K9BlinkerNoLaneChange")
       except Exception:
-        self.k9AutoBlinker = self.k9BlinkerNoChange = 0
+        self.k9AutoBlinker = self.k9BlinkerNoChange = self.k9SideCam = 0
       # 교차검증(12-22): 깜빡이가 실제로 나가는 조건(차 쪽 carcontroller와 같음)일 때만 '깜빡이 먼저 2초'를 씀.
       # 주차 시험 전이거나 시험에서 차가 등을 켰다고 표시하지 않았으면 깜빡이 자동은 꺼진 것으로 보고 원래 시점(알림 5초 등)대로 함
       try:
@@ -454,6 +460,19 @@ class DesireHelper:
         self.k9AutoBlinker = 0
       if self.k9AutoBlinker > 0:
         self.k9BlinkerNoChange = 1   # 교차검증(12-22): 차가 깜빡이를 켜는 동안에는 깜빡이만으로 옮기는 기능을 반드시 끔(연달아 옮김 방지)
+      # K9(12-23 진욱님): 바깥 등이 안 켜질 때 쓰는 방식. 깜빡이를 켜면 상황을 보고 추월, 복귀·시내 경로 이동은 깜빡이 없이.
+      # 깜빡이 = '추월해라'는 답으로만 받으므로(안전 확인은 그대로) 깜빡이만으로 그냥 옮기는 기능은 끈 채로 둠
+      try:
+        self.k9OvertakeLever = self.params.get_int("K9OvertakeLever")
+      except Exception:
+        self.k9OvertakeLever = 0
+      if self.k9OvertakeLever > 0:
+        self.k9AutoBlinker, self.k9BlinkerNoChange = 0, 1
+      # K9(12-24 진욱님): 깜빡이만으로 차로 바꾸기를 되살림(기본 0). 차가 깜빡이를 켜는 동안에는 연달아 옮길 수 있어 쓰지 않음
+      try:
+        self.k9BlinkerChange = self.params.get_int("K9BlinkerLaneChange") if self.k9AutoBlinker <= 0 else 0
+      except Exception:
+        self.k9BlinkerChange = 0
       try:
         self.k9CitySolidCross = self.params.get_int("K9CitySolidCross")
       except Exception:
@@ -972,7 +991,9 @@ class DesireHelper:
     # K9: 고속도로 느린 앞차 추월·서 있는 차 회피 판단. 차가 직접 차선을 바꾸지 않고 알림만 띄운다.
     # 운전자가 레버로 방향지시등을 켜면 기존 차선 변경 기능이 실행한다(K9는 방향지시등 자동 점등 불가).
     self.k9_navi_trusted = self._k9_navi_trust()
+    self._k9_lever_wait = False
     self._k9_lead_avoid(carstate, carrotMan, radarState, lateral_active, stalk_press)
+    self._k9_merge_lamp = bool((self._k9_merge_lamp or self.k9_merge.state) and (carstate.leftBlinker or carstate.rightBlinker))
     k9_avoid_remote = self._k9_avoid_auto(carstate, carrotMan, radarState, lateral_active)
     if self.tesla_auto_signals:
       self._update_auto_app_request(carstate, lateral_active, carrotMan, remote, driver_st, stalk_press)
@@ -990,7 +1011,7 @@ class DesireHelper:
       self._k9_noo_frames = int(1.0 / DT_MDL)
       self._k9_noo_move = True
       self._k9_noo_against = 0
-    self._k9_turn_memory(carstate, carrotMan, lateral_active)
+    self._k9_turn_memory(carstate, carrotMan, lateral_active, modeldata)
     if self._k9_merge_update(carstate, carrotMan, radarState, modeldata, lateral_active) and remote is None and \
        k9_free('laneLeft') and not self.tesla_auto_signals:
       remote = 'laneLeft'               # K9 합류: 기존 원격 차선변경 경로. 옆 차·사각지대 확인은 그 경로가 다시 함
@@ -1005,6 +1026,11 @@ class DesireHelper:
       self._k9_noo_move = True          # 반대로 밀면 멈춤
       self._k9_noo_against = 0
       self._k9_yield_own, self._k9_yield_bad = ('L' if k9_yield_remote == 'laneLeft' else 'R'), 0
+      if self.k9OvertakeLever > 0 and self.k9_lead_avoid.ret is not None and self.k9_lead_avoid.ret.get('phase') == 'going':
+        # 답하지 않은 추월 알림이 떠 있었음: 비켜 주기를 추월로 세지 않게 알림을 거둠
+        self.k9_lead_avoid.ret = self.k9_lead_avoid.pending = None
+        self.k9_lead_avoid.slow_cool = self.k9_lead_avoid.cfg.refuse_cooldown_s   # 옮기는 사이에 다시 묻지 않게(깜빡이 추월은 막지 않음)
+        self._k9_prompt_frames = self._k9_avoid_wait = 0
     self._k9_cam_update(carstate, carrotMan, modeldata, lateral_active)
     self._k9_prep_type = self._k9_city_lane_prep(carrotMan, v_ego)
     atc_st, atc_enabled = self._update_atc_blinker(carrotMan, driver_st, remote)
@@ -1401,7 +1427,7 @@ class DesireHelper:
               if can_start and atc_lane_change_only and not torque_applied:
                 oem_bsd = getattr(carstate, "leftBlindspotOem" if target_left else "rightBlindspotOem", False)
                 can_start = not earlier_exit and not oem_bsd
-                # K9: 분기점까지 남은 시간이 너무 짧으면(기본 2초) 차가 스스로 시작하지 않는다(무리한 진입 방지).
+                # K9: 분기점까지 남은 시간이 너무 짧으면(기본 2초, 진욱님 차는 묶음 35로 4초) 차가 스스로 시작하지 않는다(무리한 진입 방지).
                 # 운전자가 핸들에 힘을 주면 이 조건과 상관없이 시작한다. K9ForkLateCut 0.1초 단위, 0이면 끔.
                 if can_start and self.k9ForkLateCut > 0 and self.atc_type in ("fork left", "fork right"):
                   k9_left = getattr(carrotMan, "xDistToTurn", None)
@@ -1442,7 +1468,10 @@ class DesireHelper:
               else:
                 self._k9_bl_fsm_t = 0.0
               # K9(12-22): 운전자가 깜빡이만 켠 것으로는 옮기지 않음. 그쪽으로 핸들까지 밀면 옮김
-              if can_start and self.k9BlinkerNoChange > 0 and driver_enabled and not torque_applied:
+              # K9BlinkerLaneChange 1이면 깜빡이만으로도 옮김. 추월을 기다리는 중이면 추월 쪽 확인(앞 간격 등)을, 합류 중이면 합류 쪽 확인을 따름
+              k9_lamp_ok = (self.k9BlinkerChange > 0 and not self.k9_merge.state and not self._k9_merge_lamp and not self._k9_lever_wait and
+                            not (self._k9_prompt_frames > 0 and str(self.k9Prompt).startswith("slow:")))
+              if can_start and self.k9BlinkerNoChange > 0 and driver_enabled and not torque_applied and not k9_lamp_ok:
                 can_start = False
               if can_start and self._k9_onc_latch and not torque_applied:
                 can_start = False
@@ -1647,7 +1676,11 @@ class DesireHelper:
     if self.k9CamPoorMode > 0 and self.k9_cam.alert:
       k9_parts.append("K9CAMP:1")                      # 화면·소리 알림용
     k9_bl = self._k9_blinker_side(carstate, carrotMan, lateral_active, atc_valid)
-    if k9_bl != BLINKER_NONE:
+    if self.k9SideCam > 0:                      # 옆 카메라: 옮기기 전 알림 때부터(깜빡이로는 쓰지 않음)
+      k9_sc = k9_bl or self._k9_cam_prompt_side(lateral_active)
+      if k9_sc != BLINKER_NONE:
+        k9_parts.append("K9SC:L" if k9_sc == BLINKER_LEFT else "K9SC:R")
+    if k9_bl != BLINKER_NONE and self.k9AutoBlinker > 0:
       k9_parts.append("K9BL:L" if k9_bl == BLINKER_LEFT else "K9BL:R")   # 깜빡이 요청(controlsd → carcontroller)
     if self.k9_merge.state:
       k9_parts.append(self.k9_merge.log())      # OPEN 합류 가능, HOLD 속도만 유지
@@ -1708,7 +1741,7 @@ class DesireHelper:
     except Exception:
       return False
 
-  def _k9_turn_memory(self, carstate, carrotMan, lateral_active):
+  def _k9_turn_memory(self, carstate, carrotMan, lateral_active, modeldata=None):
     """K9(12-23 진욱님) 교차로 기억. 거든 회전을 배우고, 두 번 거든 교차로에서는 핸들을 조금 일찍 감게 한다(속도는 carrot_serv)."""
     self.k9_turn_early = 0.0
     if self.k9TurnMemMode <= 0:
@@ -1720,18 +1753,22 @@ class DesireHelper:
       mem = self.k9_turn_mem
       kind = str(carrotMan.atcType)
       nav = {"turn left": "L", "atc left": "L", "turn right": "R", "atc right": "R"}.get(kind, "")
+      over = 0.0
+      if modeldata is not None and nav and float(carrotMan.xDistToTurn) < 60.0:
+        over = over_curvature(modeldata.orientation.z, modeldata.orientationRate.z, float(carstate.vEgo), nav)
       learned = mem.update(DT_MDL, float(carrotMan.xPosLat), float(carrotMan.xPosLon), float(carrotMan.xPosAngle), float(carstate.vEgo),
                            float(carstate.steeringAngleDeg), bool(carstate.steeringPressed), float(carstate.steeringTorque),
-                           bool(lateral_active), nav, float(carrotMan.xDistToTurn))
+                           bool(lateral_active), nav, float(carrotMan.xDistToTurn), over=over, base=self.k9TurnMemMode >= 3,
+                           applied=self.k9TurnMemMode >= 2)
       if learned:
         self.params.put_nonblocking("K9TurnMemData", mem.dumps())
       if mem.state.startswith("LEARN"):
         self._k9_turn_log = max(self._k9_turn_log, int(2.0 / DT_MDL)) if learned or self._k9_turn_log == 0 else self._k9_turn_log
         if self._k9_turn_log == 1:
           mem.state = ""
-      if mem.early > 0.0:
+      if mem.early > 0.0 or mem.state == "CUT":
         self._k9_turn_log = max(self._k9_turn_log, 2)
-        if self.k9TurnMemMode >= 2 and lateral_active:
+        if self.k9TurnMemMode >= 2 and lateral_active and mem.early > 0.0:
           self.k9_turn_early = mem.early * (-1.0 if mem.early_side == "L" else 1.0)
     except Exception as e:
       self.k9_turn_early = 0.0
@@ -1790,8 +1827,11 @@ class DesireHelper:
       dist, info = float(carrotMan.xDistToTurn), int(carrotMan.xTurnInfo)
       ret = self.k9_lead_avoid.ret
       # 내 경로의 분기·회전이 3km 안이거나, 추월·회피·합류가 이미 차로를 정하고 있으면 하지 않음
-      quiet = bool((info in (1, 2, 3, 4) and 0.0 < dist < 3000.0) or self._k9_prompt_frames > 0 or self.k9_merge.state or
-                   (ret is not None and ret.get('phase') in ('going', 'passing', 'returning')))
+      # K9OvertakeLever: 깜빡이로 답하지 않은 추월 알림은 차로를 정한 것이 아니므로 비켜 주기를 막지 않음(교차검증 12-24)
+      asking = bool(self.k9OvertakeLever > 0 and not moving and not carstate.leftBlinker and str(self.k9Prompt).startswith("slow:") and
+                    (ret is None or ret.get('phase') == 'going'))
+      quiet = bool((info in (1, 2, 3, 4) and 0.0 < dist < 3000.0) or (self._k9_prompt_frames > 0 and not asking) or self.k9_merge.state or
+                   (ret is not None and ret.get('phase') in ('going', 'passing', 'returning') and not asking))
       tunnel = bool(getattr(carrotMan, "k9Tunnel", False))
       lamps = bool(carstate.leftBlinker or carstate.rightBlinker)
 
@@ -1843,6 +1883,11 @@ class DesireHelper:
       self.k9_cam.update(DT_MDL, False, 0.0, 1.0)
       self.k9AvoidLog, self._k9_log_frames = f"K9CAM:ERR:{type(e).__name__}", int(2.0 / DT_MDL)
 
+  def _k9_cam_prompt_side(self, lateral_active):
+    """옆 카메라용: 차로를 옮기겠다는 알림이 떠 있는 쪽."""
+    p = str(self.k9Prompt or "") if lateral_active and self._k9_prompt_frames > 0 else ""
+    return BLINKER_LEFT if p.endswith("laneLeft") else BLINKER_RIGHT if p.endswith("laneRight") else BLINKER_NONE
+
   def _k9_blinker_side(self, carstate, carrotMan, lateral_active, route_ok=True):
     """K9(12-22 진욱님): 차가 켤 깜빡이 쪽. 차로를 실제로 옮기는 동안(추월·복귀·나들목·시내), 그리고 경로의 좌·우회전과 분기.
     - 회전: 40m(또는 4초 거리) 앞부터, 돌기 시작했으면 핸들이 25도 안으로 풀릴 때까지(내비가 먼저 다음 안내로 넘어가도 유지)
@@ -1850,7 +1895,7 @@ class DesireHelper:
     - 핸들 보조가 꺼져 있거나 운전자가 반대쪽 깜빡이·비상등을 켜면 켜지 않음"""
     try:
       v = float(carstate.vEgo)
-      if self.k9AutoBlinker <= 0 or not (lateral_active or bool(getattr(carstate, "latEnabled", False))):
+      if (self.k9AutoBlinker <= 0 and getattr(self, "k9SideCam", 0) <= 0) or not (lateral_active or bool(getattr(carstate, "latEnabled", False))):
         self._k9_bl_turn, self._k9_bl_turned, self._k9_bl_hold = BLINKER_NONE, False, 0.0
         return BLINKER_NONE
       lamps = int(bool(carstate.leftBlinker)) | (int(bool(carstate.rightBlinker)) << 1)
@@ -1975,7 +2020,8 @@ class DesireHelper:
           self._k9_bl_pre, self._k9_bl_pre_hold = (BLINKER_LEFT if left else BLINKER_RIGHT), int(0.5 / DT_MDL)
         elif signal:
           self._k9_avoid_wait = 0     # 깜빡이를 못 켜는 동안(막 6초를 다 쓴 뒤 등)에는 깜빡이 없이 추월·복귀하지 않음
-      elif p.startswith("slow:") and not confirm and prompt_age < int(5.0 / DT_MDL):
+      elif p.startswith("slow:") and not confirm and (self.k9OvertakeLever > 0 or prompt_age < int(5.0 / DT_MDL)):
+        self._k9_avoid_wait = 0 if self.k9OvertakeLever > 0 else self._k9_avoid_wait   # 깜빡이를 켠 뒤부터 1초를 셈
         return None
       if self._k9_avoid_wait >= int(need / DT_MDL):
         self._k9_avoid_wait = 0
@@ -2595,7 +2641,19 @@ class DesireHelper:
         blinker=bool(carstate.leftBlinker or carstate.rightBlinker or stalk_press))
       self._k9_color_radar = radarState
       self._k9_color_record(carstate, carrotMan, x, k9_road)
+      judge.cfg.lever = self.k9OvertakeLever > 0 and self.k9LeadAvoidMode >= 4
+      if judge.cfg.lever:
+        x.lever_left = bool(carstate.leftBlinker and not carstate.rightBlinker)
+        if self.k9_merge.state:
+          judge.lever_used = x.lever_left      # 합류하려고 켠 깜빡이는 추월로 보지 않음(껐다 켜야 추월)
+        # 넓은 갓길은 차로로 보지 않음(위 '마지막 차로' 판단과 같은 기준)
+        x.right_lane = bool(self.right.lane_available and not (self.right.lane_exist_count.counter <= 0 and self.right.dist_to_edge < 3.2))
       out = judge.update(x)
+      self._k9_lever_wait = bool(judge.cfg.lever and x.lever_left and not judge.lever_used and judge._lever_valid(x))
+      if judge.cfg.lever and not out and judge.ret is None and str(self.k9Prompt).startswith("slow:"):
+        self._k9_prompt_frames = 0        # 추월할 이유가 사라졌으면 알림도 거둠(깜빡이가 켜져 있어도 옮기지 않음)
+      elif not moving and judge.cfg.lever and x.lever_left and judge.ret is not None and judge.ret['phase'] == 'going' and str(self.k9Prompt).startswith("slow:"):
+        self._k9_prompt_frames = max(self._k9_prompt_frames, int(1.0 / DT_MDL))   # 깜빡이를 켜 두고 옆이 비기를 기다리는 동안 유지
       self._k9_avoid_done = False
       self._k9_drop_return_prompt()
     except Exception as e:

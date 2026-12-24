@@ -9,6 +9,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.carstate import CarState
 from opendbc.car.hyundai.k9_blinker_test import K9AutoBlinker, K9BlinkerTest
+from opendbc.car.hyundai.k9_side_cam import K9SideCam
 from opendbc.car.hyundai.stopping import CanfdStopping
 from opendbc.car.hyundai.steering_handover import SteeringHandover
 from opendbc.car.carlog import carlog
@@ -279,6 +280,7 @@ class CarController(CarControllerBase):
     self.k9_blinker_select = -1   # 아직 안 읽음
     self.k9_auto_blinker = K9AutoBlinker()
     self.k9_auto_blinker_on = False
+    self.k9_side_cam, self.k9_side_cam_mode = K9SideCam(), 0
 
     self.steerDeltaUpOrg = self.steerDeltaUp = self.steerDeltaUpLC = self.params.STEER_DELTA_UP
     self.steerDeltaDownOrg = self.steerDeltaDown = self.steerDeltaDownLC = self.params.STEER_DELTA_DOWN
@@ -376,7 +378,9 @@ class CarController(CarControllerBase):
           self.k9_blinker_test.passed = 0
         # 주행 중 자동 점등: 설정 1 = 주차 시험에서 차가 등을 켰다고 표시한 차만, 2 = 진욱님이 바깥 등을 눈으로 확인하고 직접 켬
         auto, park_ok = params.get_int("K9AutoBlinker"), params.get_int("K9BlinkerParkOk")
-        self.k9_auto_blinker_on = (auto == 1 and park_ok == 1) or (auto >= 2 and park_ok >= 1)
+        self.k9_side_cam_mode = params.get_int("K9SideCam")
+        # 옆 카메라를 쓰면 깜빡이(화살표·소리) 신호는 보내지 않음(진욱님 12-24: 카메라만 켜져야 함)
+        self.k9_auto_blinker_on = self.k9_side_cam_mode == 0 and ((auto == 1 and park_ok == 1) or (auto >= 2 and park_ok >= 1))
       steerMax = params.get_int("CustomSteerMax")
       steerDeltaUp = params.get_int("CustomSteerDeltaUp")
       steerDeltaDown = params.get_int("CustomSteerDeltaDown")
@@ -823,13 +827,19 @@ class CarController(CarControllerBase):
     if self.k9_blinker_test is not None:   # K9 깜빡이: 주차 시험 + 주행 중 자동 점등
       parked = (CS.out.gearShifter == structs.CarState.GearShifter.park and CS.out.standstill and CS.out.vEgoRaw == 0.0 and
                 not CC.enabled and not CC.latActive and not CC.longActive)
-      can_sends.extend(self.k9_blinker_test.update(self.k9_blinker_select, now_nanos, CS.k9_cgw1_raw, CS.k9_cgw1_ts, parked))
+      can_sends.extend(self.k9_blinker_test.update(self.k9_blinker_select if self.k9_side_cam_mode == 0 else -1, now_nanos, CS.k9_cgw1_raw, CS.k9_cgw1_ts, parked))
       side = (1 if CC.leftBlinker else 2) if self.k9_auto_blinker_on and CC.leftBlinker != CC.rightBlinker else 0
       own = self.k9_auto_blinker.update(side, now_nanos, CS.k9_cgw1_raw, CS.k9_cgw1_ts,
                                         CS.out.gearShifter == structs.CarState.GearShifter.drive)
       if own:
         CS.k9_own_lamp.sent(side)   # carstate가 차가 켠 등을 운전자 깜빡이로 세지 않게
         can_sends.extend(own)
+      cam_side = (1 if CC.leftBlinker else 2) if CC.leftBlinker != CC.rightBlinker else 0
+      can_sends.extend(self.k9_side_cam.update(self.k9_side_cam_mode, cam_side, now_nanos,
+                                               CS.out.gearShifter == structs.CarState.GearShifter.drive,
+                                               CS.out.gearShifter == structs.CarState.GearShifter.park and CS.out.vEgoRaw == 0.0,
+                                               CS.out.leftBlinker or CS.out.rightBlinker,
+                                               CS.out.leftBlindspot, CS.out.rightBlindspot))
 
     self.runtime_timing.mark('hyundai_can_remaining')
     new_actuators = actuators.as_builder()

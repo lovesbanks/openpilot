@@ -514,13 +514,14 @@ def test_atc_is_directly_accessible_and_stock_settings_source_is_first(settings)
   steering = next(group for group in driving["groups"] if group["id"] == "STEER")
   lane_change = next(section for section in steering["sections"] if section["id"] == "STEER_LANECHANGE")
   assert lane_change["items"] == ["LaneChangeNeedTorque", "LaneChangeDelay", "LaneChangeBsd", "LaneLineCheck",
-                                  "K9LeadAvoidMode", "K9EdgeAvoidMode"]  # K9 추가 항목
+                                  "K9LeadAvoidMode", "K9OvertakeAccel", "K9OvertakeFast",
+    "K9OvertakeColor", "K9MergeMode", "K9TunnelMode", "CcncLaneTypeDetection", "K9EdgeAvoidMode", "K9TruckShift", "K9RampMemMode"]  # K9 추가 항목
   assert set(general["sections"][0]["items"]) == {
     "AutoTurnControl", "AutoTurnControlRightLaneChange", "AutoTurnControlSpeedTurn", "AutoTurnControlTurnEnd",
-    "AutoTurnMapChange", "K9AtcForkStartDist", "K9AtcTurnStartDist", "K9AtcForkAuto", "K9TurnLaneMode", "K9MergeYieldMode", "K9CamPoorMode", "K9AtcGapMode", "K9ExitEarly", "K9ForkCancelHold", "K9ExitHugMode", "K9ForkLateCut", "K9AtcLeftAuto", "K9CitySolidCross", "K9CityLanePrep", "K9NooNavi", "K9OvertakeBusBlock", "K9SignalPrep", "K9RainMode", "K9BlinkerTest", "K9AutoBlinker", "K9BlinkerNoLaneChange", "K9ExitMemMode", "K9NooMode", "K9StopObstacleMode", "K9CenterPassMode", "K9HighwayRampMin", "AutoTurnControlHighwaySpeed",  # K9 추가 항목
+    "AutoTurnMapChange", "K9AtcForkStartDist", "K9AtcTurnStartDist", "K9AtcForkAuto", "K9TurnLaneMode", "K9TurnMemMode", "K9TollMode", "K9BumpMode", "K9MergeYieldMode", "K9CamPoorMode", "K9AtcGapMode", "K9ExitEarly", "K9ForkCancelHold", "K9ExitHugMode", "K9ForkLateCut", "K9AtcLeftAuto", "K9CitySolidCross", "K9CityLanePrep", "K9NooNavi", "K9OvertakeBusBlock", "K9SignalPrep", "K9RainMode", "K9BlinkerTest", "K9AutoBlinker", "K9SideCam", "K9BlinkerLaneChange", "K9OvertakeLever", "K9ExitMemMode", "K9NooMode", "K9StopObstacleMode", "K9CenterPassMode", "K9HighwayRampMin", "AutoTurnControlHighwaySpeed",  # K9 추가 항목
   }
   assert by_name["AutoTurnControlRightLaneChange"]["detail_parent"] == "AutoTurnControl"
-  assert (general["count"], stock["count"]) == (31, 9)  # K9 항목 추가
+  assert (general["count"], stock["count"]) == (36, 9)  # K9 항목 추가
   assert "UseHiPass" in tbt["items"]
   assert "UseHiPass" not in lane_change["items"]
   assert by_name["UseHiPass"]["default"] == 0
@@ -913,3 +914,25 @@ def test_k9_hides_unused_items_for_hyundai_only_in_menu(settings):
   # K9에서 실제로 쓰이는 것은 그대로 보임(티맵·당근 내비 과속카메라 감속, 카메라 SCC, LDWS, 외부 깜빡이 장치용 표시)
   assert {"AutoNaviSpeedCtrlMode", "AutoNaviSpeedDecelRate", "HyundaiCameraSCC", "IsLdwsCar", "AutoBlinkerControl",
           "ManualLaneChangeIndicator"} <= visible
+
+
+def test_k9_items_explain_themselves_and_match_presets(params):
+  """K9 항목은 눌렀을 때 설명·적정값이 있어야 하고, 적정값은 차에 넣는 묶음 값과 같아야 한다."""
+  from openpilot.selfdrive.carrot.k9_presets import PRESETS
+  final = {k: int(v) for _, values in PRESETS for k, v in values.items() if isinstance(v, int)}
+  for p in params:
+    name = p["name"]
+    if name.startswith("K9") or "K9" in p["title"]:
+      assert "k9_value" in p, name
+      assert p["k9_detail"].startswith("■ 하는 일\n") and "\n\n■ 고르는 값\n" in p["k9_detail"], name
+      assert not any(word in p["k9_detail"] for word in ("니다.", "세요.")), name
+    if "k9_value" in p:
+      assert p["min"] <= p["k9_value"] <= p["max"], name
+    if name in final:
+      assert p.get("k9_value") == final[name], (name, "묶음 값을 바꾸면 k9_value와 k9_detail도 함께 고칠 것")
+
+
+def test_every_k9_item_is_reachable_in_the_menu(settings, params):
+  menu = json.dumps(settings["menu"], ensure_ascii=False)
+  missing = [p["name"] for p in params if "k9_detail" in p and menu.count(f'"{p["name"]}"') != 1]
+  assert not missing

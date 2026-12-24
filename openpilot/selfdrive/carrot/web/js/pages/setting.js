@@ -2028,23 +2028,53 @@ async function selectSettingDetail(group, name, pushHistory = true) {
   }), "forward");
 }
 
-function loadSettingDocumentationPanel(contextPanel, name, renderToken) {
-  contextPanel.setLoading(
-    "description",
-    getUIText("setting_doc_loading", "Loading guide..."),
-  );
+// K9: the published Wiki has no K9 items, so the panel used to say "no description".
+// Always show default / K9 value / range from the local catalogue, plus the K9 text.
+function buildSettingLocalGuide(p) {
+  const box = document.createElement("div");
+  box.className = "setting-context__documentation setting-k9-guide";
+  const addText = (text, strong) => {
+    const node = document.createElement(strong ? "strong" : "div");
+    node.textContent = text;
+    node.style.display = "block";
+    node.style.whiteSpace = "pre-wrap";
+    node.style.lineHeight = "1.7";
+    node.style.overflowWrap = "anywhere";
+    if (strong) node.style.marginTop = "12px";
+    box.appendChild(node);
+  };
+  const facts = [];
+  const show = (value) => formatSettingDisplayValue(p, value);
+  if (p?.default !== undefined) facts.push(`${getUIText("setting_fact_default", "Default")}: ${show(p.default)}`);
+  if (p?.k9_value !== undefined) facts.push(`${getUIText("setting_fact_k9", "Recommended for K9")}: ${show(p.k9_value)}`);
+  if (p?.min !== undefined && p?.max !== undefined) {
+    facts.push(`${getUIText("setting_fact_range", "Allowed range")}: ${show(p.min)} ~ ${show(p.max)}`);
+  }
+  if (facts.length) addText(facts.join("\n"), false);
+  if (p?.k9_detail && LANG === "ko") {
+    for (const part of String(p.k9_detail).split("\n\n")) {
+      const [head, ...body] = part.split("\n");
+      if (head.startsWith("■ ")) {
+        addText(head.slice(2), true);
+        addText(body.join("\n"), false);
+      } else {
+        addText(part, false);
+      }
+    }
+  }
+  return box;
+}
+
+function loadSettingDocumentationPanel(contextPanel, p, renderToken) {
+  const name = p.name;
+  contextPanel.setContent("description", buildSettingLocalGuide(p));
   settingDocumentationRuntime.load(name, LANG).then((payload) => {
     if (renderToken !== settingRenderToken || !contextPanel.root.isConnected) return;
     if (!payload?.available || !Array.isArray(payload.ast)) {
-      contextPanel.setEmpty(
-        "description",
-        getUIText("setting_context_description_empty", "No detailed description is available yet."),
-      );
-      return;
+      return;  // the local guide stays
     }
 
-    const content = document.createElement("div");
-    content.className = "setting-context__documentation";
+    const content = buildSettingLocalGuide(p);
     if (payload.fallback) {
       const fallback = document.createElement("div");
       fallback.className = "setting-doc-language-fallback";
@@ -2069,11 +2099,7 @@ function loadSettingDocumentationPanel(contextPanel, name, renderToken) {
     contextPanel.root.dataset.docContentSource = payload.content_source || "";
     contextPanel.setContent("description", content);
   }).catch(() => {
-    if (renderToken !== settingRenderToken || !contextPanel.root.isConnected) return;
-    contextPanel.setEmpty(
-      "description",
-      getUIText("setting_doc_load_failed", "The detailed guide could not be loaded."),
-    );
+    // Offline or Wiki error: the local guide stays.
   });
 }
 
@@ -2922,7 +2948,7 @@ async function renderItems(group, options = {}) {
       // surfaces. Keep the context panel outside the setting card so the DOM
       // structure matches the visual hierarchy at every viewport size.
       itemsBox.appendChild(contextPanel.root);
-      loadSettingDocumentationPanel(contextPanel, name, renderToken);
+      loadSettingDocumentationPanel(contextPanel, p, renderToken);
     }
 
     const cur = (name in values) ? values[name] : p.default;

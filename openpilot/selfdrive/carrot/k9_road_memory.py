@@ -1,4 +1,4 @@
-"""K9 길 기억(12-23 진욱님, 외부 의존성 없음): 커브 속도 · 정지선 · 터널 · 톨게이트.
+"""K9 길 기억(12-23 진욱님, 외부 의존성 없음): 커브 속도 · 정지선 · 터널 · 톨게이트 · 방지턱.
 
 진욱님이 직접 지나간 곳을 GPS로 저장해 두고 다음에 같은 곳에 오기 전에 미리 준비한다. 속도 쪽은 '더 줄이기'만 하고 올리지 않는다.
 - 커브(C): 반경 400m 안쪽 커브를 진욱님이 속도를 정해(악셀·브레이크·크루즈 꺼짐) 돌면 그 속도를 저장. 다음부터 그 커브 앞에서 그 속도까지 미리 줄임.
@@ -10,11 +10,13 @@
   불 색을 모르는데 세우지는 않음. 마지막에 멈추는 것은 원래 기능이 함.
 - 터널(T): 티맵의 터널 안내와 '가상 위치'(터널 안에서 GPS가 끊기면 티맵이 켜는 표시)로 시작·길이를 저장. 터널 안과 100m 앞에서는 자동 추월·미리 옮기기를 하지 않음.
 - 톨게이트(G): 진욱님이 지나간 속도를 저장(시속 30~80). 다음에 그 속도까지 미리 줄임.
+- 방지턱(B, 12-24): 티맵이 알려 준 방지턱을 넘을 때 차가 앞뒤로 흔들린 정도를 재서, 많이 흔들린 곳은 다음에 그만큼 더 줄임(시속 20까지). 로그 29번에서 같은 속도라도 흔들림이 0.03~0.33으로 열 배 달랐음.
+  가볍게 넘은 곳은 조금씩 풀어 줌. 설정한 방지턱 속도보다 빨라지지는 않음.
 저장: 곳마다 숫자 몇 개, 종류마다 한도가 있고 넘으면 가장 오래 안 간 곳부터 지움. 가까운 곳 찾기는 1초에 한 번, 저장은 20초에 한 번까지."""
 import json
 import math
 
-LIMITS = {"C": 300, "S": 200, "T": 60, "G": 60}
+LIMITS = {"C": 300, "S": 200, "T": 60, "G": 60, "B": 200}
 KPH = 1 / 3.6
 CURVE_ON, CURVE_OFF = 1 / 400, 1 / 500
 CURVE_MIN_S, CURVE_MIN_LAT = 2.0, 1.0      # 이보다 짧거나 옆 힘이 작은(완만한) 커브는 저장하지 않음
@@ -26,6 +28,11 @@ STOP_AHEAD_M, STOP_DECEL, STOP_MARGIN_M = 200.0, 1.0, 8.0
 TUNNEL_BEFORE_M, TUNNEL_AFTER_M, TUNNEL_VG_HOLD = 100.0, 30.0, 3.5
 FORK_NEAR_M = 1200.0                       # 분기를 지난 뒤 이 거리 안에서 시작한 커브는 '램프 커브'
 NONE = 250.0
+# 방지턱. 흔들림 = 앞뒤로 숙이는 속도(rad/s)의 최대. 진욱님이 직접 넘은 방지턱은 시속 28~31에서 0.19~0.27
+BUMP_OK, BUMP_LEARN, BUMP_SOFT = 0.20, 0.25, 0.12
+BUMP_V, BUMP_KEEP = (20.0, 50.0), 40.0       # 배울 때 속도 범위(km/h), 풀려서 이 속도에 이르면 지움
+BUMP_BEFORE_S, BUMP_AFTER_S, BUMP_PAIR_S = 4.0, 1.5, 3.0      # 로그: 흔들림이 지나감 추정보다 보통 0.7초, 길게는 2.5초 먼저 옴
+BUMP_DECEL, BUMP_DROP, BUMP_LATE_M = 0.6, 1.0, 12.0            # 상한은 1.0m/s²보다 빨리 내리지 않고, 12m 안에서 처음 알면 그냥 둠
 
 
 def dist_m(lat1, lon1, lat2, lon2):
@@ -84,6 +91,13 @@ class RoadMemory:
     self.tun_mem = None                     # 기억으로 막는 중 (남은 거리)
     self.toll = None                        # 톨게이트까지 남은 거리(추정)
     self.toll_age = 0.0
+    self.bump = None                        # 방지턱까지 남은 거리(추정)
+    self.bump_raw, self.bump_age = -1.0, 0.0
+    self.shake = []                         # 최근 흔들림 [(지난 시간, 크기)]
+    self.bump_wait = []                     # 막 넘은 방지턱 [지난 시간, 위도, 경도, 방향, 속도]
+    self.bump_times = []                    # 최근에 넘은 시각(붙은 방지턱 가리기)
+    self.bump_cap = None                    # 지금 내고 있는 상한(뚝 떨어지지 않게)
+    self.clock = 0.0
     self._load(data)
 
   # ---- 저장 ----
@@ -166,11 +180,11 @@ class RoadMemory:
       return NONE, ""
     if self.near_t >= 1.0:
       self.near_t = 0.0
-      r = {"C": 60.0, "S": STOP_AHEAD_M, "T": 250.0, "G": 600.0}
+      r = {"C": 60.0, "S": STOP_AHEAD_M, "T": 250.0, "G": 600.0, "B": 250.0}
       self.near = {k: [e for e in v if abs(e[0] - x["lat"]) < 0.01 and dist_m(x["lat"], x["lon"], e[0], e[1]) < r[k] + 60.0]
                    for k, v in self.p.items()}
     best = (NONE, "")
-    for fn, mode in ((self._curve, x["m_curve"]), (self._stop, x["m_stop"]), (self._toll, x["m_toll"])):
+    for fn, mode in ((self._curve, x["m_curve"]), (self._stop, x["m_stop"]), (self._toll, x["m_toll"]), (self._bump, x.get("m_bump", 0))):
       if mode > 0:
         cap, why = fn(dt, x)
         if cap < NONE and why:
@@ -382,6 +396,84 @@ class RoadMemory:
     return NONE, ""
 
   toll_raw = -1.0
+
+  # ---- 방지턱 ----
+  def _bump(self, dt, x):
+    self.clock += dt
+    j = x.get("shake")
+    if j is not None and math.isfinite(j):
+      self.shake.append((self.clock, abs(j)))
+    while self.shake and self.clock - self.shake[0][0] > BUMP_BEFORE_S + BUMP_PAIR_S + 0.5:
+      self.shake.pop(0)
+    self._bump_learn(x)
+    d = x.get("bump_d")
+    if d is not None and d > 0.0:
+      new = self.bump is None or d != self.bump_raw
+      if new and self.bump is not None and d > self.bump + 8.0 and self.bump < 15.0:     # 안내가 다음 방지턱으로 넘어감 = 앞의 것을 지남
+        self._bump_pass(x)
+        self.bump_cap = None
+      self.bump = d if new else self.bump - x["v"] * dt
+      self.bump_raw, self.bump_age = d, 0.0
+    elif self.bump is not None:
+      self.bump -= x["v"] * dt
+      self.bump_age += dt
+      if self.bump > 40.0 or self.bump_age > 5.0:
+        self.bump = None
+    if self.bump is None:
+      self.bump_cap = None
+      return NONE, ""
+    if self.bump <= 0.0:
+      self._bump_pass(x)
+      self.bump = self.bump_cap = None
+      return NONE, ""
+    best = NONE
+    for e in self.near["B"]:
+      a = self._ahead(e, x, 250.0, 25.0)
+      if a is not None and abs(a - self.bump) < 40.0:                # 티맵이 말하는 그 방지턱
+        best = min(best, approach_kph(e[3] * KPH, min(a, self.bump) - 12.0, BUMP_DECEL))
+    if best >= NONE or (self.bump_cap is None and self.bump < BUMP_LATE_M):
+      return NONE, ""
+    now = x["v"] * 3.6
+    if best >= now:
+      self.bump_cap = None if self.bump_cap is None else best
+      return best, "B"
+    self.bump_cap = max(best, min(now, now if self.bump_cap is None else self.bump_cap) - BUMP_DROP * 3.6 * dt)
+    return self.bump_cap, "B"
+
+  def _bump_pass(self, x):
+    self.bump_times = [t for t in self.bump_times if self.clock - t < 20.0] + [self.clock]
+    if len(self.bump_wait) < 4 and all(dist_m(x["lat"], x["lon"], w[1], w[2]) > 15.0 for w in self.bump_wait):
+      self.bump_wait.append((self.clock, x["lat"], x["lon"], x["hdg"], x["v"] * 3.6))
+
+  def _bump_learn(self, x):
+    """넘고 나서 앞 4초·뒤 1.5초의 흔들림을 보고 다음 속도를 정함."""
+    while self.bump_wait and self.clock - self.bump_wait[0][0] > BUMP_PAIR_S:
+      t, lat, lon, hdg, kph = self.bump_wait.pop(0)
+      w = [j for s, j in self.shake if -BUMP_BEFORE_S <= s - t <= BUMP_AFTER_S]
+      if len(w) < 20 or not BUMP_V[0] <= kph <= BUMP_V[1] or any(-BUMP_BEFORE_S - 0.2 < q - t < 0.0 or 0.0 < q - t < 2.5 for q in self.bump_times):
+        continue                             # 자료가 모자라거나, 너무 느리거나 빠르거나, 방지턱이 붙어 있어 어느 것인지 모름
+      j = max(w)
+      old = min((e for e in self.p["B"] if hdg_diff(e[2], hdg) < 40.0), key=lambda e: dist_m(lat, lon, e[0], e[1]), default=None)
+      if old is not None and dist_m(lat, lon, old[0], old[1]) > 30.0:
+        old = None
+      if j >= BUMP_LEARN:
+        v = max(BUMP_V[0], kph * max(0.75, BUMP_OK / j))              # 한 번에 1/4까지만 줄임
+        if old is not None:
+          v = min(v, old[3])
+      elif old is not None and j <= BUMP_SOFT and kph > old[3] - 4.0:
+        v = old[3] * 1.1
+      else:
+        continue
+      if old is not None:
+        if v >= BUMP_KEEP:
+          self.p["B"].remove(old)
+        else:
+          self.q += 1
+          old[3], old[4] = v, self.q
+        self.dirty, self.near_t = True, 1e9
+        self.learned, self.learned_t = f"B{v:.0f}", 2.0
+      elif v < BUMP_KEEP:
+        self._store("B", lat, lon, hdg, v, 0, 30.0, f"B{v:.0f}")
 
   def log(self):
     s = self.state
