@@ -59,7 +59,7 @@
 - 값은 `carrot_settings.json`의 min~max 안이어야 한다(시험이 검사).
 - 새 설정을 만들면 `openpilot/common/params_keys.h`, `openpilot/selfdrive/carrot_settings.json`(그룹 목록 포함), `carrot/server/tests/test_settings_schema.py`의 K9 항목 수를 함께 고친다.
 - 설정을 새로 만들거나 묶음 값을 바꾸면 `carrot_settings.json`의 `k9_value`(적정값)와 `k9_detail`(눌렀을 때 나오는 설명)도 함께 고치고, `menu` 목록에도 이름을 넣는다. 시험이 검사한다.
-- 현재 마지막 묶음: 40 (2026-12-24).
+- 현재 마지막 묶음: 43 (2026-12-25).
 
 ## 5. K9 항목과 검증 상태 (2026-12-18 교차검증, 로그 429구간)
 | 항목 | 지금 값 | 실차 로그 확인 |

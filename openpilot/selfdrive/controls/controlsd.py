@@ -28,6 +28,7 @@ from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl, LongCtrlState
 from openpilot.selfdrive.controls.lib.carrot_cruise import candidate as carrot_cruise_candidate
 from openpilot.selfdrive.controls.lib.k9_grade_comp import GradeComp
+from openpilot.selfdrive.controls.lib.k9_overtake_accel import OUTPUT_MARGIN, OvertakeRamp
 from openpilot.selfdrive.controls.lib.steer_ratio import K9AutoSteerRatio, resolve_vehicle_model_steer_ratio
 from openpilot.selfdrive.controls.lib.lateral_readiness import LateralStartupGate, lateral_vehicle_parameters
 
@@ -83,6 +84,7 @@ class Controls:
     self.k9_sr_high = 100.0         # 속도별 조향비(SteerRatioHighSpeedRate, 100 = 변화 없음)
     self.k9_sr_auto_on = False
     self.k9_grade_on = False
+    self.k9_ot_ramp = OvertakeRamp()  # K9(12-25): 추월 중 최종 가속 명령이 튀지 않게
     self.k9_grade = GradeComp()       # K9(12-24): 오르막·내리막 가감속 자동 보정(K9GradeComp)
     self.k9_sr_auto = K9AutoSteerRatio(self.CP.steerRatio)   # K9(12-24): 조향비 자동 맞춤(K9SrAuto)
     self.k9_lat_frame = 0
@@ -199,7 +201,17 @@ class Controls:
     pid_accel_limits = self.CI.get_pid_accel_limits(self.CP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS)
     t_since_plan = (self.sm.frame - self.sm.recv_frame['longitudinalPlan']) * DT_CTRL
     parallax = carrot_cruise_candidate(self.sm, CS, CC.longActive, time.monotonic(), self.params)
-    accel, aTarget, jerk = self.LoC.update(CC.longActive, CS, long_plan, pid_accel_limits, t_since_plan, self.sm['radarState'], parallax)
+    loc_limits = pid_accel_limits
+    try:
+      if not CC.longActive:
+        self.k9_ot_ramp.value = None
+      k9_ot = self.k9_ot_ramp.update(DT_CTRL, model_v2.meta.desireLog if CC.longActive else "", CS.vEgo, float(long_plan.aTarget),
+                                     release=float(pid_accel_limits[1]) - OUTPUT_MARGIN)
+      if k9_ot is not None:
+        loc_limits = (pid_accel_limits[0], min(pid_accel_limits[1], k9_ot + OUTPUT_MARGIN))
+    except Exception:
+      self.k9_ot_ramp.value = None
+    accel, aTarget, jerk = self.LoC.update(CC.longActive, CS, long_plan, loc_limits, t_since_plan, self.sm['radarState'], parallax)
     actuators.parallaxActive = parallax is not None
     actuators.longControlState = self.LoC.long_control_state
     try:

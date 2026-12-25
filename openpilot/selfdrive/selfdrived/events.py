@@ -16,6 +16,7 @@ from openpilot.common.git import get_short_branch
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.locationd.calibrationd import MIN_SPEED_FILTER
+from openpilot.selfdrive.selfdrived.k9_hints import Hints
 from openpilot.system.micd import SAMPLE_RATE, SAMPLE_BUFFER
 from openpilot.selfdrive.ui.feedback.feedbackd import FEEDBACK_MAX_DURATION
 from openpilot.system.hardware import HARDWARE
@@ -458,7 +459,55 @@ def car_parser_result(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMast
     Priority.LOW, VisualAlert.none, AudibleAlert.none, 1., creation_delay=1.)
 
 
+K9_WHY = {
+  "BSD": "{s} 뒤에 차 있음", "PASSED": "{s} 방금 지나간 차 확인 중", "CAR": "{s} 차가 가까움", "ONC": "왼쪽에 마주 오는 차",
+  "NOLANE": "{s} 차로가 안 보임", "SOLID": "실선이라 기다림", "YELLOW": "노란 선이라 안 옮김", "PUSH": "거울 보고 핸들을 밀면 옮김", "CHECK": "{s} 차로 확인 중"}
+
+
+def k9_lane_wait_alert(text, audible):
+  """K9(12-25 진욱님 1번) 깜빡이를 켰는데 안 옮기면 이유를 한 줄로 보여 준다. 이유가 없으면 예전 그대로."""
+  status = AlertStatus.userPrompt if audible != AudibleAlert.none else AlertStatus.normal
+
+  def alert(CP, CS, sm, metric, soft_disable_time, personality) -> Alert:
+    try:
+      log_txt = sm['modelV2'].meta.desireLog
+      if " |K9WHY:" in log_txt:
+        side, why = log_txt.split(" |K9WHY:", 1)[1].split(" |", 1)[0].split(":")
+        return Alert(K9_WHY[why].format(s="왼쪽" if side == "L" else "오른쪽"), "", status, AlertSize.small,
+                     Priority.LOW, VisualAlert.none, audible, .2)
+    except Exception:
+      pass
+    return Alert(text, "", status, AlertSize.none,
+                 Priority.LOW, VisualAlert.none, audible, .1)
+  return alert
+
+
+k9_hints = Hints()     # selfdrived가 매 주기 갱신
+
+
+def k9_cam_poor_alert(CP, CS, sm, metric, soft_disable_time, personality) -> Alert:
+  """차선을 놓침(시속 60 위)·차선 없는 길·회전이 모자란 까닭. 무엇인지는 selfdrived가 k9_hints에 적어 둠."""
+  title, text, sound = Hints.TEXT.get(k9_hints.key, ("차선이 잘 안 보입니다", "핸들을 잡아 주세요", True))
+  return Alert(title, text, AlertStatus.userPrompt if sound else AlertStatus.normal, AlertSize.mid,
+               Priority.LOW if k9_hints.key else Priority.MID, VisualAlert.none, AudibleAlert.prompt if sound else AudibleAlert.none, .2)
+
+
 _k9_lever = [-10.0, False]
+_k9_left_car = [-10.0]   # 왼쪽에 차가 있던 마지막 시각
+
+
+def k9_return_alert(CP, CS, sm, metric, soft_disable_time, personality) -> Alert:
+  """추월 뒤 복귀 안내. 깜빡이로 추월하는 방식(K9OvertakeLever)이면 복귀도 깜빡이를 켜야 옮김(12-25 진욱님)."""
+  now = time.monotonic()
+  if now - _k9_lever[0] > 5.0:
+    try:
+      _k9_lever[1] = Params().get_int("K9OvertakeLever") > 0
+    except Exception:
+      _k9_lever[1] = True
+    _k9_lever[0] = now
+  title, text = ("오른쪽 차로로 돌아갈까요?", "뒤를 보고 오른쪽 깜빡이를 켜면 옮깁니다") if _k9_lever[1] else \
+      ("오른쪽 차로로 돌아갑니다", "안전하면 스스로 옮깁니다 · 핸들을 반대로 밀면 취소")
+  return Alert(title, text, AlertStatus.normal, AlertSize.mid, Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2)
 
 
 def k9_overtake_alert(CP, CS, sm, metric, soft_disable_time, personality) -> Alert:
@@ -471,8 +520,20 @@ def k9_overtake_alert(CP, CS, sm, metric, soft_disable_time, personality) -> Ale
       _k9_lever[1] = False
     _k9_lever[0] = now
   text = "깜빡이를 켜면 추월합니다" if _k9_lever[1] else "깜빡이를 켜면 바로 · 5초 뒤 안전하면 자동"
+  if getattr(CS, "leftBlindspot", False):
+    _k9_left_car[0] = now
+  left_car = 0.0 <= now - _k9_left_car[0] < 2.0     # K9(12-25): 후측방 경고가 깜박일 때 글이 왔다 갔다 하지 않게 2초 이어 감
+  if _k9_lever[1] and left_car:
+    text = "왼쪽에 차가 있습니다. 지나간 뒤 깜빡이를 켜세요"
+  try:
+    quiet = " |K9AV:ASK:" in sm['modelV2'].meta.desireLog     # 8초 뒤부터는 소리 없이 화면에만(다른 알림 소리가 묻히지 않게)
+  except Exception:
+    quiet = False
+  if quiet and _k9_lever[1]:   # K9(12-25 진욱님 2번): 처음 8초만 크게, 그 뒤는 한 줄로 작게. 깜빡이로 추월하는 기능은 그대로
+    return Alert("왼쪽에 차 있음" if left_car else "추월하려면 깜빡이", "", AlertStatus.normal, AlertSize.small,
+                 Priority.LOWEST, VisualAlert.none, AudibleAlert.none, .2)
   return Alert("왼쪽 추월할까요?", text, AlertStatus.normal, AlertSize.mid,
-               Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2)
+               Priority.LOWEST if quiet else Priority.LOW, VisualAlert.none, AudibleAlert.none if quiet else AudibleAlert.prompt, .2)
 
 
 EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
@@ -686,27 +747,15 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventName.preLaneChangeLeft: {
-    ET.WARNING: Alert(
-      "Steer Left to Start Lane Change Once Safe",
-      "",
-      AlertStatus.normal, AlertSize.none,
-      Priority.LOW, VisualAlert.none, AudibleAlert.none, .1),
+    ET.WARNING: k9_lane_wait_alert("Steer Left to Start Lane Change Once Safe", AudibleAlert.none),
   },
 
   EventName.preLaneChangeRight: {
-    ET.WARNING: Alert(
-      "Steer Right to Start Lane Change Once Safe",
-      "",
-      AlertStatus.normal, AlertSize.none,
-      Priority.LOW, VisualAlert.none, AudibleAlert.none, .1),
+    ET.WARNING: k9_lane_wait_alert("Steer Right to Start Lane Change Once Safe", AudibleAlert.none),
   },
 
   EventName.laneChangeBlocked: {
-    ET.WARNING: Alert(
-      "Car Detected in Blindspot",
-      "",
-      AlertStatus.userPrompt, AlertSize.none,
-      Priority.LOW, VisualAlert.none, AudibleAlert.bsdWarning, .1),
+    ET.WARNING: k9_lane_wait_alert("Car Detected in Blindspot", AudibleAlert.bsdWarning),
   },
 
   EventName.laneChange: {
@@ -1198,10 +1247,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.MID, VisualAlert.none, AudibleAlert.prompt, .2),
   },
   EventName.k9ReturnRight: {
-    ET.WARNING: Alert(
-      "오른쪽으로 복귀할까요?", "오른쪽 방향지시등을 켜면 원래 차선으로 돌아갑니다",
-      AlertStatus.normal, AlertSize.mid,
-      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2),
+    ET.WARNING: k9_return_alert,
   },
   # K9: 진출·회전을 위한 차선변경이 대기 중임을 알림(원래는 대기 중 화면 표시가 없어 차가 안 움직이는 것처럼 보였음)
   EventName.k9ExitWaitRight: {
@@ -1233,10 +1279,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
   # K9(12-24) 카메라가 내 차로 양쪽 선을 모두 놓침(2초 넘게)
   EventName.k9CamPoor: {
-    ET.PERMANENT: Alert(
-      "차선이 잘 안 보입니다", "핸들을 잡아 주세요",
-      AlertStatus.userPrompt, AlertSize.mid,
-      Priority.MID, VisualAlert.none, AudibleAlert.prompt, .2),
+    ET.PERMANENT: k9_cam_poor_alert,
   },
   EventName.k9ExitWaitLeft: {
     ET.WARNING: Alert(

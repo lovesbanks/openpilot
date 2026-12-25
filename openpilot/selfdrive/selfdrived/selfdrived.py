@@ -19,7 +19,7 @@ from openpilot.common.gps import get_gps_location_service
 from openpilot.selfdrive.car.car_specific import CarSpecificEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.selfdrive.selfdrived.camera_config import get_camera_packets
-from openpilot.selfdrive.selfdrived.events import Events, ET, EmptyAlert
+from openpilot.selfdrive.selfdrived.events import Events, ET, EmptyAlert, k9_hints
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.state import StateMachine
 from openpilot.selfdrive.selfdrived.impact_detector import ImpactDetector
@@ -111,6 +111,7 @@ class SelfdriveD:
                                   ignore_alive=ignore, ignore_avg_freq=ignore,
                                   ignore_valid=ignore, frequency=int(1/DT_CTRL))
 
+    self.k9_hints = k9_hints     # K9(12-25)
     # read params
     self.is_metric = self.params.get_bool("IsMetric")
     self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
@@ -379,7 +380,7 @@ class SelfdriveD:
 
     # K9: 앞차 회피 알림 (desire_helper가 modelV2.meta.desireLog에 " |K9AV:PROMPT:<이유>:<방향>"을 싣는다)
     try:
-      k9_log = self.sm['modelV2'].meta.desireLog
+      k9_log = self.sm['modelV2'].meta.desireLog.replace(" |K9AV:ASK:", " |K9AV:PROMPT:")   # ASK: 깜빡이를 켤 때까지 이어지는 추월 안내
       if " |K9AV:PROMPT:" in k9_log and self.sm['modelV2'].meta.laneChangeState == LaneChangeState.off:
         k9_prompt = k9_log.split(" |K9AV:PROMPT:", 1)[1].split(" |", 1)[0]
         k9_event = {"slow:laneLeft": EventName.k9OvertakeLeft, "stopped:laneLeft": EventName.k9AvoidLeft,
@@ -405,9 +406,18 @@ class SelfdriveD:
     except Exception:
       pass
 
-    # K9(12-24): 카메라가 차선을 놓침
+    # K9(12-24): 카메라가 차선을 놓침 / K9(12-25): 차선 없는 길, 회전이 모자란 까닭(화면 글만, k9_hints.py)
     try:
-      if " |K9CAMP:" in self.sm['modelV2'].meta.desireLog:
+      k9_md, k9_cm, k9_ctl = self.sm['modelV2'], self.sm['carrotMan'], self.sm['controlsState']
+      k9_on = bool(self.sm.alive['modelV2'] and self.sm['carControl'].latActive)
+      k9_near = self.sm.alive['carrotMan'] and int(k9_cm.xTurnInfo) in (1, 2, 3, 4) and -50.0 < float(k9_cm.xDistToTurn) < 60.0
+      k9_key = self.k9_hints.update(DT_CTRL, CS, k9_on, [float(x) for x in list(k9_md.laneLineProbs)[1:3]],
+                                    k9_md.meta.laneChangeState != LaneChangeState.off, k9_near,
+                                    float(k9_ctl.desiredCurvature), float(k9_ctl.curvature), float(self.sm['carControl'].actuators.torque))
+    except Exception:
+      self.k9_hints.key = k9_key = ""
+    try:
+      if k9_key or " |K9CAMP:" in self.sm['modelV2'].meta.desireLog:
         self.events.add(EventName.k9CamPoor)
     except Exception:
       pass
@@ -446,7 +456,7 @@ class SelfdriveD:
       else:
         if direction == LaneChangeDirection.left:
           self.events.add(EventName.preLaneChangeLeft)
-        else:
+        elif direction == LaneChangeDirection.right:   # K9(12-25): 방향이 아직 없는 첫 순간에 '오른쪽'이 뜨던 것
           self.events.add(EventName.preLaneChangeRight)
     elif self.sm['modelV2'].meta.laneChangeState in (LaneChangeState.laneChangeStarting,
                                                     LaneChangeState.laneChangeFinishing):

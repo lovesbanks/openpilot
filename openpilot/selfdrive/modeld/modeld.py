@@ -95,7 +95,7 @@ def get_lat_smooth_seconds_dynamic(model_output: dict[str, np.ndarray],
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
                           lat_action_t: float, long_action_t: float, v_ego: float, lat_smooth_seconds: float, vEgoStopping: float,
                           action_min_speed: float = 2.5, plan_steer_speed: float = 0.0, plan_steer_gain: float = 1.0,
-                          turn_early: float = 0.0) -> log.ModelDataV2.Action:
+                          turn_early: float = 0.0, turn_gain: float = 1.0) -> log.ModelDataV2.Action:
   plan = model_output['plan'][0]
   desired_accel, should_stop, _, desired_velocity_now = get_accel_from_plan(plan[:,Plan.VELOCITY][:,0],
                                                    plan[:,Plan.ACCELERATION][:,0],
@@ -139,6 +139,9 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
       k9_w = float(np.clip((plan_steer_speed + 2.78 - v_ego) / 2.78, 0.0, 1.0))
       desired_curvature = float(np.clip(k9_w * k9_plan_curv + (1.0 - k9_w) * desired_curvature, -0.2, 0.2))
     #should_stop = (v_ego < 0.3 and desired_accel < 0.1)
+  if 0.8 <= turn_gain < 1.0:
+    # K9(12-25) 교차로 기억 '크게 돌기': 진욱님이 반대로 밀어 준 회전에서는 꺾는 양을 조금 줄임(줄이기만, 최대 20%)
+    desired_curvature = float(desired_curvature) * turn_gain
   desired_accel = smooth_value(desired_accel, prev_action.desiredAcceleration, LONG_SMOOTH_SECONDS)
   desired_velocity_now = smooth_value(desired_velocity_now, prev_action.desiredVelocity, LONG_SMOOTH_SECONDS)
 
@@ -628,7 +631,8 @@ def main(demo=False):
 
       action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, lat_smooth_seconds_dynamic, vEgoStopping,
                                      action_min_speed=k9_action_min_speed, plan_steer_speed=k9_plan_steer_speed,
-                                     plan_steer_gain=k9_plan_steer_gain, turn_early=float(DH.k9_turn_early))
+                                     plan_steer_gain=k9_plan_steer_gain, turn_early=float(DH.k9_turn_early),
+                                     turn_gain=float(getattr(DH, "k9_turn_gain", 1.0)))
       if parallax_enabled:
         parallax.publish(model_output, action, px_mode, sm, meta_main, meta_extra, px_calibrated, inference_started)
       prev_action = action

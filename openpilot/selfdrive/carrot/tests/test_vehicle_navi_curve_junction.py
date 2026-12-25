@@ -368,8 +368,8 @@ def test_carrot_serv_curve_gates_scaling_and_external_nav_priority():
   assert deceleration_source_presentation("hda_ramp") == ("ramp", 3)
   assert deceleration_source_presentation("hda_curve") == ("curve", 3)
   assert deceleration_source_presentation("hda_atc") == ("atc", 3)
-  assert deceleration_source_presentation("gas") == ("gas", 2)
-  assert deceleration_source_presentation("gas", vehicle_navi_active=True) == ("gas", 3)
+  assert deceleration_source_presentation("gas") == ("페달", 2)
+  assert deceleration_source_presentation("gas", vehicle_navi_active=True) == ("페달", 3)
 
   # Ramp gate off with regular curve gate on -> ignores ramp curve, keeps regular curve active
   serv.vehicleNaviRampCurveControl = False

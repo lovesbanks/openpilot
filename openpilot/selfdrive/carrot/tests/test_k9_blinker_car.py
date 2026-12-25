@@ -97,6 +97,8 @@ def test_k9_sends_three_seconds_only_when_parked():
   assert _run(None) == []                                        # 기어 신호가 없으면 안 보냄
   assert _run(0, wheel=20) == []                                 # 바퀴가 구르면 안 보냄
   assert _run(0, engaged=True) == []                             # 자율주행 켜짐
+  for sel, n in ((3, range(40, 51)), (4, range(5, 7))):          # 옆 카메라 시험: P단에서만
+    assert len(_run(0, select=sel)) in n and _run(5, select=sel) == []
 
 
 def _drive(left, right, park_ok=1, auto=1, gear=5, lever=False, stop=400, tail=0):

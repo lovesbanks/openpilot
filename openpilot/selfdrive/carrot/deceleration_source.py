@@ -20,7 +20,7 @@ DECELERATION_SOURCE_LABELS = {
   "hda_ramp": "ramp",
   "hda_atc": "atc",
   "school": "school",
-  "gas": "gas",
+  "gas": "페달",   # K9(12-25 진욱님): 가속페달을 밟아 그 속도로 가는 중. 화면 글자만 바꿈(내부 값은 gas 그대로)
   "vturn": "vturn",
   "model": "model",
   "turn": "turn",
@@ -42,7 +42,7 @@ def deceleration_source_presentation(source: str | None, *, vehicle_navi_active:
   if not normalized:
     return "apply", 2
   if normalized == "gas" and vehicle_navi_active:
-    return "gas", 3
+    return DECELERATION_SOURCE_LABELS["gas"], 3
   if is_vehicle_navigation_source(normalized):
     base = normalized.removesuffix(":v")
     return DECELERATION_SOURCE_LABELS.get(base, base[:8]), 3

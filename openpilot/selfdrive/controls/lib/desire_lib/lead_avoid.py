@@ -47,16 +47,24 @@ class AvoidConfig:
   return_pass_margin_m: float = 50.0  # 추월한 차보다 이만큼 앞서면 복귀(12-19 진욱님: 50m)
   return_timeout_s: float = 180.0     # 이 시간 안에 복귀 못 하면 포기(여러 대 연속 추월 고려, 12-19 진욱님: 3분)
   return_touch_s: float = 1.0         # K9(12-22): 핸들·브레이크 조작이 이만큼 이어져야 복귀 포기(로그: 고속도로에서 잡힌 134번 중 108번이 1초 이하로 스친 것)
+  # K9(12-25 진욱님 "50~70m 멀어지면 바로 복귀"): 돌아갈 때는 점선을 3초만 확인. 전에는 8초라 실선을 잠깐 지나면 120m 넘게 가서야 돌아옴
+  # (로그 00000207). 8초는 터널 안에서 실선이 점선으로 잘못 읽힌 일 때문인데, 터널 표시가 켜져 있으면 복귀 자체를 쉼
+  return_dashed_s: float = 3.0
   return_tries: int = 3               # 복귀 요청이 옆 차 등으로 막혔을 때 다시 해 보는 횟수(처음 포함)
   return_retry_s: float = 10.0        # 다시 해 보기까지 쉬는 시간
   return_look_m: float = 80.0         # 복귀할 차로 앞쪽 이 거리 안에 느린 차가 또 있으면 복귀하지 않고 계속 추월
   return_slow_margin: float = 5 * KPH  # 그 차가 우리보다 이만큼 이상 느리면 '또 추월할 차'
+  return_look_s: float = 30.0         # K9(12-25): 지금 속도 차이로 이 시간 안에 따라잡을 느린 차가 있으면 복귀하지 않음
+  return_look_max_m: float = 200.0    # 위 거리의 상한(레이더가 믿을 만한 거리)
   stall_cancel_s: float = 15.0        # 추월 중 앞차와의 차이가 줄지 않는 시간이 이만큼이면 추월 취소하고 원래 차로로
   stall_closing: float = 3 * KPH      # 이 속도 차이보다 덜 빠르면 '못 따라잡는 중'
   side_block_front_m: float = 40.0    # 옆 차선 앞쪽 이 거리 안에 차가 있으면 그쪽은 막힘
   side_block_rear_m: float = 15.0     # 옆 차선 뒤쪽 이 거리 안에 차가 있으면 막힘
   # K9(12-23 진욱님): 왼쪽 깜빡이를 켜면 상황을 보고 추월(알림을 기다리지 않음). 복귀는 스스로
   lever: bool = False
+  lever_always: bool = False          # K9(12-25 진욱님 "고속도로에서는 무조건 깜빡이 켜면 추월"): 느린 앞차가 없어도 왼쪽 깜빡이면 옮김
+  stay_mid: bool = False              # K9(12-25 진욱님 "3차로에서 2차로로 추월했으면 2차로로 쭉"): 맨 왼쪽 차로가 아니면 복귀 안 함
+  stay_mid_s: float = 2.0
   lever_margin: float = 5 * KPH       # 앞차가 설정 속도보다 이만큼 이상 느려야 '추월'(아니면 그냥 켠 깜빡이로 봄)
 
 
@@ -86,6 +94,10 @@ class AvoidInput:
   right_lead_status: bool = False  # 오른쪽 차선 앞차(레이더). 연속 추월 판단용
   right_lead_drel: float = 0.0
   right_lead_vlead: float = 0.0
+  ret_slow_drel: float = 0.0       # K9(12-25): 돌아갈 쪽·앞쪽에서 가장 가까운 '나보다 느린 차'(0 = 없음)
+  ret_slow_vlead: float = 0.0
+  ret_stay: bool = False           # K9(12-25 진욱님 복귀 규칙): 2차로 앞차가 설정 속도보다 느림(또는 3초 확인 중) → 1차로로 계속
+  ret_rear: bool = False           # 앞지른 옆·뒤차가 아직 충분히 안 벌어짐 → 복귀 안 함(출구가 가까워도)
   lane_change_dir: str = ''        # 방금 끝난 차선 변경 방향('laneLeft'/'laneRight', 모르면 '')
   lane_change_moving: bool = False # 차가 실제로 옆으로 옮기는 중(대기 단계 제외)
   lane_change_cancelled: bool = False  # 끝났지만 선을 넘은 뒤 취소된 것(진욱님이 되돌렸을 수 있음)
@@ -94,6 +106,8 @@ class AvoidInput:
   lead_radar: bool = True          # 앞차를 레이더가 잡고 있음(카메라만 본 것이 아님)
   lead_track: int = 0              # 레이더 물체 번호(바뀌면 다른 차)
   right_lane: bool = True          # 오른쪽에 차로가 있음(cfg.lever일 때만 씀)
+  pass_lane: bool = True           # 지금 맨 왼쪽(추월) 차로에 있음. cfg.stay_mid일 때만 씀
+  lever_ok: bool = False           # K9(12-25): 왼쪽 깜빡이를 직접 켰을 때 쓰는 옆 차로 확인(나보다 빠른 앞쪽 차는 40m가 아니라 1.2초 거리면 됨)
   lever_left: bool = False         # 진욱님이 왼쪽 깜빡이를 켬(비상등 제외). cfg.lever일 때만 씀
   tunnel: bool = False             # 터널 안: 새 추월·복귀·추월 취소를 쉼(정지 차량 회피는 그대로)
 
@@ -114,7 +128,9 @@ class LeadAvoidJudge:
     self.rdash_t = 0.0
     self.lever_prev = False   # 깜빡이로 추월하는 방식에서만 씀
     self.lever_used = False   # 이 깜빡이로 이미 한 번 옮겼음(껐다 켜야 다시)
+    self.mid_t = 0.0          # 맨 왼쪽 차로가 아닌 채로 이어진 시간
     self.lever_bad = 0.0
+    self.saved = None         # 깜빡이를 새로 켜 덮어쓴 앞 추월의 복귀 추적(그 이동이 안 되면 되살림)
 
   def _gate(self, x: AvoidInput):
     c = self.cfg
@@ -132,6 +148,15 @@ class LeadAvoidJudge:
     self.cooldown = max(0.0, self.cooldown - x.dt)
     self.slow_cool = max(0.0, self.slow_cool - x.dt)
     self.reason = ''
+    if self.saved is not None:
+      # 교차검증(12-25): 새로 켠 깜빡이 이동이 시작도 못 하고 취소되면 앞 추월의 복귀 추적을 이어 감
+      self.saved['gap'] -= (x.v_ego - self.saved['vlead']) * x.dt
+      self.saved['t'] += x.dt
+      self.saved['hand'] = self.saved.get('hand', 0.0) + x.dt if x.driver_override else 0.0
+      if self.saved['hand'] >= c.return_touch_s - 1e-6 or x.lane_change_moving or x.lane_change_done or self.saved['t'] > c.return_timeout_s:
+        self.saved = None
+      elif self.ret is None and self.pending is None:
+        self.ret, self.saved = self.saved, None
     if x.tunnel and self.pending is not None and self.ret is not None and self.ret['phase'] in ('going', 'returning') and x.lane_change_idle:
       # K9(12-23): 터널에 들어섰는데 아직 옮기기 전인 추월·복귀 요청은 거둠. 남겨 두면 시간 초과 뒤 정지 차량 회피까지 30초 막힘
       self.pending = None
@@ -156,6 +181,7 @@ class LeadAvoidJudge:
     left_ok = x.left_ok and self.ldash_t >= c.dashed_confirm_s
     right_ok = x.right_ok and self.rdash_t >= c.dashed_confirm_s
 
+    self.mid_t = 0.0 if x.pass_lane else self.mid_t + x.dt
     if c.lever:
       self._lever_track(x)
 
@@ -163,8 +189,8 @@ class LeadAvoidJudge:
       self.cooldown = c.cooldown_s
       other_way = self.ret is not None and x.lane_change_dir not in ('', self.ret['dir'])
       if self.ret is not None and self.ret.get('phase') == 'going':
-        if other_way or x.lane_change_cancelled:
-          self.ret = None     # 반대쪽으로 옮겼거나 진욱님이 추월을 물린 것: 복귀도 하지 않음
+        if other_way or x.lane_change_cancelled or self.ret.get('plain'):
+          self.ret = None     # 반대쪽으로 옮겼거나 진욱님이 추월을 물린 것, 지나갈 차 없이 깜빡이로 옮긴 것: 복귀도 하지 않음
         else:
           self.ret.update(phase='passing', t=0.0, wait=0.0, moved=False)
       elif self.ret is not None and (self.ret.get('phase') == 'returning' or other_way):
@@ -217,11 +243,13 @@ class LeadAvoidJudge:
     # 복귀 진행
     if self.ret is not None and self.ret.get('phase') == 'passing':
       back = 'laneRight' if self.ret['dir'] == 'laneLeft' else 'laneLeft'
-      back_ok = right_ok if back == 'laneRight' else left_ok
+      back_ok = (x.right_ok and self.rdash_t >= c.return_dashed_s) if back == 'laneRight' else left_ok
       closing = x.v_ego - self.ret['vlead']
       self.ret['stall'] = self.ret.get('stall', 0.0) + x.dt if closing < c.stall_closing else 0.0
       # K9(12-22): 오른쪽 출구 2km 안이면 '계속 추월'하지 않음(새 추월을 막는 거리와 같음)
       exit_near = x.exit_right and x.dist_to_turn_m < c.turn_block_m
+      if back == 'laneRight':
+        back_ok = back_ok and not x.ret_rear
       if x.driver_override or self.ret['wait'] > 0 or x.tunnel or (c.lever and x.blinker):
         pass                   # 깜빡이로 추월하는 방식: 깜빡이가 꺼진 뒤에 돌아옴
       elif self.ret['stall'] >= c.stall_cancel_s and self.ret['gap'] > 0 and back_ok and x.lane_change_idle and self.pending is None:
@@ -229,10 +257,14 @@ class LeadAvoidJudge:
         self.ret.update(phase='returning', moved=False)
         self.reason = f"cancel:{back}"
         return self._emit(back)
-      elif not exit_near and self.ret['gap'] < -c.return_pass_margin_m and back == 'laneRight' and x.right_lead_status and \
-           0 < x.right_lead_drel < c.return_look_m and x.right_lead_vlead < x.v_ego - c.return_slow_margin:
+      elif not exit_near and self.ret['gap'] < -c.return_pass_margin_m and back == 'laneRight' and \
+           ((x.right_lead_status and 0 < x.right_lead_drel < c.return_look_m and x.right_lead_vlead < x.v_ego - c.return_slow_margin) or
+            x.ret_stay):
         # K9(12-19 진욱님): 돌아갈 차로 앞에 느린 차가 또 있으면 그 차도 마저 추월(왼쪽 차로 유지)
         self.reason = 'keep_passing'
+      elif c.stay_mid and back == 'laneRight' and self.ret['gap'] < -c.return_pass_margin_m and self.mid_t >= c.stay_mid_s - 1e-6:
+        self._forget()         # 다 지나갔고 여기는 추월 차로(맨 왼쪽)가 아님: 이 차로로 계속 감
+        self.reason = 'stay_mid'
       elif self.ret['gap'] < -c.return_pass_margin_m and back_ok and x.lane_change_idle and self.pending is None:
         if x.dist_to_turn_m >= 0:  # 복귀는 분기 근처여도 허용(원래 차선으로 돌아가는 것)
           self.ret.update(phase='returning', moved=False)
@@ -294,6 +326,12 @@ class LeadAvoidJudge:
     c = self.cfg
     if x.tunnel or self._gate(replace(x, blinker=False, driver_override=False)):
       return False
+    if c.lever_always and x.lever_left:
+      return True
+    return self._lever_slow(x)
+
+  def _lever_slow(self, x: AvoidInput):
+    c = self.cfg
     return bool(x.lead_status and x.lead_prob >= c.lead_prob_min and 0 < x.lead_drel <= c.fast_dist_max and
                 c.slow_min_vlead <= x.lead_vlead < x.v_cruise - c.lever_margin)
 
@@ -327,14 +365,25 @@ class LeadAvoidJudge:
   def _lever_overtake(self, x: AvoidInput, left_ok):
     """왼쪽 깜빡이를 켰을 때: 알림이 없었어도 앞에 느린 차가 있고 왼쪽이 비면 추월을 시작한다.
     점선 8초·옆 차 확인은 스스로 추월할 때와 같다. 옮긴 뒤 쉬는 60초와 왼쪽 차가 더 빠른지는 묻지 않는다."""
-    if not (self.cfg.lever and x.lever_left and left_ok) or self.lever_used or x.driver_override or self.ret is not None or \
-       self.pending is not None or not self._lever_valid(x):
+    # K9(12-25 진욱님 "내가 확인하고 깜빡이 넣는 것이니 바로 차선 바꿔"): 직접 켰을 때는 점선 확인 3초(전 8초)면 됨. 지금 점선인지·간격·사각지대는
+    # 실행 직전에 다시 확인(_k9_avoid_auto)
+    left_ok = left_ok or (x.lever_ok and self.ldash_t >= LEVER_DASHED_S)
+    # 앞 추월을 마치고 복귀를 기다리는 중(passing)에 깜빡이를 새로 켜면 한 차로 더 왼쪽으로(전에는 아무 반응이 없었음)
+    if not (self.cfg.lever and x.lever_left and left_ok) or self.lever_used or x.driver_override or \
+       (self.ret is not None and self.ret['phase'] != 'passing') or self.pending is not None or not self._lever_valid(x):
       return False
-    self.ret = {'phase': 'going', 'dir': 'laneLeft', 'gap': x.lead_drel, 'vlead': x.lead_vlead, 't': 0.0}
+    self.saved = dict(self.ret) if self.ret is not None else None
+    slow = self._lever_slow(x)   # 느린 앞차가 없으면 그냥 왼쪽으로 옮기기만(지나갈 차가 없으니 복귀 추적도 없음)
+    self.ret = {'phase': 'going', 'dir': 'laneLeft', 'gap': x.lead_drel if slow else 0.0, 'vlead': x.lead_vlead if slow else x.v_ego,
+                't': 0.0, 'plain': not slow}
     return True
 
   def manual(self, dt):
     """핸들 보조가 꺼져 진욱님이 직접 운전하는 동안 부른다. 1초 넘으면 복귀 추적을 끝낸다."""
+    if self.saved is not None:     # 교차검증(12-25): 직접 운전하면 되살릴 복귀 추적도 끝냄
+      self.saved['off'] = self.saved.get('off', 0.0) + dt
+      if self.saved['off'] >= self.cfg.return_touch_s - 1e-6:
+        self.saved = None
     if self.ret is not None:
       self.ret['off'] = self.ret.get('off', 0.0) + dt
       if self.ret['off'] >= self.cfg.return_touch_s - 1e-6:
@@ -357,3 +406,57 @@ class LeadAvoidJudge:
     self.pending, self.pending_t = d, 0.0
     self.stop_t = self.slow_t = self.fast_t = 0.0
     return d if self.cfg.mode >= 2 else ('shadow:' + d)
+
+
+LEVER_DASHED_S = 3.0
+
+
+def slow_ahead(x, c):
+  """돌아갈 쪽·앞쪽의 느린 차를 지금 속도 차이로 return_look_s 안에 따라잡는가(최소 return_look_m, 최대 return_look_max_m)."""
+  d = float(getattr(x, "ret_slow_drel", 0.0))
+  if d <= 0:
+    return False
+  closing = x.v_ego - float(getattr(x, "ret_slow_vlead", 0.0))
+  return closing > c.return_slow_margin and d < min(c.return_look_max_m, max(c.return_look_m, c.return_look_s * closing))
+
+
+class PassLaneTimer:
+  """K9(12-25 진욱님 "1차로 정속 주행 1분 이상 못하게, 1·2차로에 차가 없으면 2차로로, 깜빡이 안 켜도 자동으로").
+  1차로에 limit_s 넘게 머물렀고, 앞(1차로)에 차가 없고, 오른쪽 차로가 비어 있으면 True를 한 번 돌려준다.
+  실제로 옮길지는 호출 쪽의 복귀 경로가 옆 차·사각지대·앞뒤 간격을 다시 확인한다. 외부 의존성 없음."""
+  AWAY_S = 5.0          # 1차로가 아닌(또는 차로를 못 센) 시간이 이만큼 이어지면 처음부터 다시 셈
+  RETRY_S = 30.0        # 한 번 요청한 뒤 다음 요청까지
+  LEAD_CLEAR_M = 100.0  # 1차로 앞 이 거리 안에 차가 있으면 추월 중으로 보고 기다림(오른쪽으로 앞지르지 않게)
+  RIGHT_CLEAR_M = 80.0  # 오른쪽 차로 앞 이 거리 안에 차가 있으면 기다림
+
+  def __init__(self):
+    self.t = self.away = self.cool = 0.0
+
+  def update(self, dt, limit_s, lane1, x, right_ok, busy, cfg):
+    self.cool = max(0.0, self.cool - dt)
+    if limit_s <= 0 or x.lane_change_moving:
+      self.t = self.away = 0.0
+      return False
+    if lane1:
+      self.t, self.away = self.t + dt, 0.0
+    else:
+      self.away += dt
+      if self.away > self.AWAY_S:
+        self.t = 0.0
+    if busy:
+      self.cool = max(self.cool, 5.0)    # 막던 이유(왼쪽 분기 등)가 풀린 바로 그 순간에 옮기지 않음
+    if self.t < limit_s or not lane1 or busy or self.cool > 0 or not x.lane_change_idle:
+      return False
+    if x.v_ego < cfg.min_speed or x.road_limit_kph < cfg.highway_limit_kph or x.tunnel or x.driver_override or x.blinker:
+      return False
+    if x.v_turn < x.v_ego * cfg.curve_block_ratio:
+      return False
+    if x.lead_status and 0 < x.lead_drel < self.LEAD_CLEAR_M:
+      return False
+    if not right_ok or (x.right_lead_status and 0 < x.right_lead_drel < self.RIGHT_CLEAR_M):
+      return False
+    # K9(12-25 진욱님): 곧 따라잡을 느린 차가 앞에 있으면 1차로에 둠(들어갔다가 속도 줄이지 않게). 오른쪽 출구 2km 안은 예외
+    if slow_ahead(x, cfg) and not (x.exit_right and x.dist_to_turn_m < cfg.turn_block_m):
+      return False
+    self.cool = self.RETRY_S
+    return True

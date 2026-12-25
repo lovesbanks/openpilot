@@ -260,6 +260,30 @@ def get_path_after_distance(start_index, coordinates, current_position, distance
     return path_after_distance, start_index, closest_point
 
 
+K9_ROUTE_RETRY_M = 60.0    # 차와 길이 이보다 멀면 처음부터 다시 찾음
+K9_ROUTE_NEAR_M = 60.0     # 다시 찾은 곳이 이 안이면 그곳을 씀
+K9_ROUTE_OFF_M = 150.0     # 그래도 이보다 멀면 길 밖(커브 속도로 쓰지 않음)
+
+
+def k9_position_ok(position):
+  """(경도, 위도)가 실제 위치인가. 시동 직후에는 (0, 0)."""
+  lon, lat = position
+  return math.isfinite(lon) and math.isfinite(lat) and abs(lat) > 1.0 and abs(lon) > 1.0
+
+
+def k9_rematch_route(start_index, idx, point, coordinates, position, heading_deg):
+  """(번호, 점, 길 밖인가). 앞쪽만 찾는 원래 방식이 먼 곳에 붙었을 때 처음부터 다시 찾아 바로잡음."""
+  def gap(p):
+    return float('inf') if p is None else haversine(position[0], position[1], p[0], p[1])
+  d = gap(point)
+  if d > K9_ROUTE_RETRY_M and start_index > 0:
+    _, i2, p2 = get_path_after_distance(0, coordinates, position, 0., heading_deg)
+    d2 = gap(p2)
+    if d2 < K9_ROUTE_NEAR_M:
+      idx, point, d = i2, p2, d2
+  return idx, point, d > K9_ROUTE_OFF_M
+
+
 def calculate_angle(point1, point2):
     delta_lon = point2[0] - point1[0]
     delta_lat = point2[1] - point1[1]
@@ -483,6 +507,11 @@ class CarrotMan:
       return [],[],300
 
     current_position = (self.carrot_serv.vpPosPointLon, self.carrot_serv.vpPosPointLat)
+    # K9(12-25 진욱님 "gas 이게 뭐야, 커브에서 속도를 많이 줄여버리던데", 로그 00000205 96초·00000204 56초·00000207 54초):
+    # 시동 직후 위치가 아직 (0,0)일 때 길의 끝쪽 점이 '가장 가까운 점'으로 잡히고, 그 뒤로는 앞쪽만 찾으므로
+    # 새 길을 받을 때까지(최대 200초 넘게) 먼 곳의 커브 속도(시속 60)를 지금 커브로 씀. 위치를 모르면 길을 건드리지 않음
+    if not k9_position_ok(current_position):
+      return [], [], 300
     # K9: 방향은 속도가 있을 때만 믿음(정지·저속 방위는 흔들림). 방향으로 못 찾으면 예전 방식으로 다시 찾음
     heading_deg = float(self.carrot_serv.bearing) if self.sm['carState'].vEgo > 5.0 else None
     _, idx, start_point = get_path_after_distance(
@@ -490,8 +519,10 @@ class CarrotMan:
     if start_point is None and heading_deg is not None:
       _, idx, start_point = get_path_after_distance(
         self.navi_points_start_index, self.navi_points, current_position, 0.)
-    self.navi_points_start_index = idx
-    if start_point is None:
+    # K9(12-25): 찾은 곳이 차에서 멀면 처음부터 다시 찾고, 그래도 멀면 이 길의 커브 속도는 쓰지 않음(카메라 커브 감속은 그대로)
+    idx, start_point, k9_off = k9_rematch_route(self.navi_points_start_index, idx, start_point, self.navi_points, current_position, heading_deg)
+    self.navi_points_start_index = max(0, idx)
+    if start_point is None or k9_off:
       return [], [], 300
     geometry = getattr(self, '_route_geometry', None)
     if geometry is None or geometry.coordinates is not self.navi_points:

@@ -379,6 +379,12 @@ def test_blinker_lane_change_is_back_as_an_option():
   assert _fsm(1, "left", change=1, lane_change_available=False, lane_change_available_geom=False) == []
   assert _fsm(1, "left", change=1, need_torque=1) == []
 
+  def highway(h):                                                               # 12-25: 2면 추월을 하지 않는 도로에서만
+    h._k9_lead_avoid = lambda *a: setattr(h, "_k9_road_ok", True)
+  assert _fsm(1, "left", change=2) == old and _fsm(1, "right", change=2) == _fsm(0, "right")
+  assert _fsm(1, "left", change=2, hook=highway) == [] and _fsm(1, "right", change=2, hook=highway) == []
+  assert _fsm(1, "left", change=1, hook=highway) == old
+
   def waiting(h):                                                               # 추월을 기다리는 중: 추월 쪽 확인을 따름
     h._k9_lead_avoid = h._k9_avoid_auto = lambda *a: None
     h.k9Prompt, h._k9_prompt_frames = "slow:laneLeft", 50
@@ -403,9 +409,59 @@ def test_blinker_lane_change_param():
 
     def __getattr__(self, n):
       return lambda *a, **k: 0
-  for kw, want in ((dict(), 0), (dict(K9BlinkerLaneChange=1), 1), (dict(K9BlinkerLaneChange=1, K9OvertakeLever=1), 1),
+  for kw, want in ((dict(), 0), (dict(K9BlinkerLaneChange=2), 2), (dict(K9BlinkerLaneChange=1), 1), (dict(K9BlinkerLaneChange=1, K9OvertakeLever=1), 1),
                    (dict(K9BlinkerLaneChange=1, K9AutoBlinker=2, K9BlinkerParkOk=2), 0)):
     dh = DesireHelper()
     dh.params, dh.frame = P(**kw), 0
     dh._update_params_periodic()
     assert dh.k9BlinkerChange == want, kw
+
+
+# ---- 12-25 진욱님 "오른쪽 분기는 그냥 자동으로, 왼쪽 분기는 내가 깜빡이 넣으면 차선 변경" ----
+def _road(late=0, noo=2, llc=0):
+  def hook(h):
+    h.k9NooMode, h._k9_road_ok, h.k9ForkLateCut, h.laneLineCheck = noo, True, late, llc
+  return hook
+
+
+def test_left_fork_waits_for_my_blinker():
+  auto = dict(lane_line_info_edge_detect=True, lane_change_available_released=True, lane_available_trigger=True, lane_line_info_raw=0)
+  for atc in ("fork left", "fork left prepare"):
+    assert _fsm(1, None, atc=atc, hook=_road(), **auto) == []                                   # 스스로는 안 옮김
+    assert _fsm(1, None, atc=atc, hook=_road(), torque=1.0, **auto) == []                       # 밀기만 해도 안 옮김
+    got = _fsm(1, "left", atc=atc, change=2, hook=_road(), n=400, on=(20, 400), **auto)
+    assert len(got) == 1 and got[0] <= 25, (atc, got)                                           # 고속도로에서 깜빡이만으로 바로, 한 번에 한 차로
+    assert _fsm(1, "right", atc=atc, change=2, hook=_road(), **auto) == []
+
+
+def test_left_fork_blinker_keeps_every_safety_check():
+  run = lambda **kw: _fsm(1, "left", atc="fork left", change=2, **{"hook": _road(), **kw})   # noqa: E731
+  assert run()
+  assert run(bsd_hold_counter=5) == []                                                          # 사각지대
+  assert run(lane_change_available=False, side_object_detected=True) == []                      # 옆 차
+  assert run(hook=_road(llc=2), lane_change_available_geom=False, lane_change_available=False) == []   # 실선
+  assert run(hook=_road(late=160)) == []                                                        # 분기점 바로 앞(300m < 16초)
+  assert _fsm(1, "left", atc="none", change=2, hook=_road()) == []                              # 분기가 아니면 고속도로 깜빡이는 전처럼 추월 쪽에서
+
+
+def test_right_fork_still_moves_by_itself():
+  base = _fsm(1, None, atc="fork right", **_EXIT)
+  assert base and _fsm(1, None, atc="fork right", hook=lambda h: setattr(h, "k9NooMode", 2), **_EXIT) == base
+
+
+def test_keep_lane_blocks_only_the_forks_own_automatic_move():
+  """교차검증 12-25: '그대로 가기'가 합류·원격 요청(왼쪽)이나 진욱님 깜빡이까지 막지 않음."""
+  def hook(h):
+    h.k9NooMode, h.k9NooNavi = 2, 1
+    h._k9_lane_hold = lambda left, dist: "STAY"
+  assert _fsm(1, None, atc="fork right", hook=hook, **_EXIT) == []
+  assert _fsm(1, "right", atc="fork right", hook=hook, **_EXIT)
+  assert _fsm(1, None, atc="fork right", cmd_at=60, hook=hook)            # 왼쪽 원격 요청
+
+
+def test_each_new_blinker_moves_one_more_lane_at_left_fork():
+  """교차검증 12-25: 'fork left' 단계에서 두 번째 깜빡이가 안 먹던 것."""
+  lamp = lambda i, h: ((20 <= i < 120) or (200 <= i < 300), False)   # noqa: E731
+  for atc in ("fork left", "fork left prepare", lambda i: "fork left prepare" if i < 60 else "fork left"):
+    got = _fsm(1, None, atc=atc, change=2, hook=_road(), n=400, lamp=lamp)
+    assert len(got) == 2 and 20 <= got[0] <= 25 and 200 <= got[1] <= 206, got

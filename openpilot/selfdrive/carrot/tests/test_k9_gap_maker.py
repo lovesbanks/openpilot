@@ -139,8 +139,7 @@ def test_desire_helper_tells_why_it_waits(monkeypatch):
     assert d.k9_noo.log
     return noo_wait(" |" + d.k9_noo.log, 'L' if left else 'R')
   assert why(bsd=True) == "BSD" and why() == "READY"
-  assert why(left=True, bsd=True) == "BSD"
-  assert why(left=True, bsd=True, onc=5.0) == "" and why(left=True, onc=5.0) == ""
+  assert why(left=True, bsd=True) == "" and why(left=True) == ""      # 12-25 진욱님: 왼쪽 분기는 스스로 옮기지 않으므로 틈도 만들지 않음
   assert why(bsd=True, pre=D.right) == "SIDE" and why(pre=D.right) == "READY"
   assert why(bsd=True, pre=D.left) == ""                 # 반대쪽으로 옮기려 기다리는 중
   assert why(bsd=True, line=1, pre=D.right) == ""        # 실선

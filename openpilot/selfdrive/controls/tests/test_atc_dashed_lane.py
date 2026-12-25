@@ -86,6 +86,10 @@ def test_dashed_waits_for_safety_then_rechecks_without_another_line_edge(drive, 
   drive.md.roadEdges[1].y = [8.0] * 33
   drive.stale_line, drive.valid = False, True
   drive.step(60)
+  if block == 'object':
+    # K9(12-25, 로그 00000204 1110초): 3m 옆에서 조금 느리게 가다 레이더에서 사라진 차는 아직 옆에 있음 → 바로 옮기지 않고 기다림(최대 25초)
+    assert drive.h.lane_change_state == LCS.preLaneChange
+    drive.step(int(28 / 0.05))
   assert drive.h.lane_change_state == LCS.laneChangeStarting
 
 

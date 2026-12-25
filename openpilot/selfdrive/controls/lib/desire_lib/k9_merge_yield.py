@@ -20,6 +20,8 @@ LIVE_S = 15.0             # 새 차로가 나타난 뒤 이 안에서만 합류 
 CAR_S = 0.6
 CAR_MAX_M = 110.0
 CAR_FAST = 15 * KPH       # 나보다 이만큼 넘게 빠르면 알아서 앞서 가므로 비켜 줄 일 없음
+SIDE_MIN_M = 2.8          # K9(12-25): 처음 보였을 때 옆으로 이만큼은 떨어져 있어야 '옆 차로에서 오는 차'. 내 차로 선에 걸쳐 보이면 나가는 차
+OUT_DRIFT_M = 0.4         # 처음보다 이만큼 넘게 바깥으로 멀어지면 나가는 차
 MINE_S = 10.0             # 이 안에 내 차로에 있던 차 = 나가는 차
 SAFE_S = 2.0              # 깜빡이를 켜고 이만큼 계속 안전해야 옮김
 SPOT_MIN_M, SPOT_MAX_M = 150.0, 900.0
@@ -64,6 +66,7 @@ class MergeYield:
     self.settled = False       # 비켜 준 차로 변경이 끝남
     self.base_t = self.open_t = self.live_t = self.safe_t = 0.0
     self.seen = {}
+    self.first_y = {}
     self.car_t = 0.0           # 합류 차를 본 뒤 남은 시간
     self.open_at = None
     self.state = ""            # '' | CAR | SPOT | MOVE(왼쪽으로 옮기는 중) | OUT(왼쪽 차로) | BACK(돌아오는 중)
@@ -134,16 +137,27 @@ class MergeYield:
     self.live_t = max(0.0, self.live_t - dt)
     if self.live_t > 0.0:
       now = {}
-      for i, d, v in objs:
+      for o in objs:
+        i, d, v = o[:3]
+        y = abs(o[3]) if len(o) > 3 else None    # 옆으로 떨어진 거리(없으면 보지 않음)
+        if y is not None:
+          y0 = self.first_y.setdefault(i, y)
+          # K9(12-25 진욱님, 로그 00000207 2425초): 내 차로에서 오른쪽 출구로 빠지는 차를 합류 차로 보고 1차로로 옮기려 함.
+          # 그 차는 처음에 내 차로 선에 걸쳐(옆 2.5m) 보였음. 합류 차는 처음부터 옆 차로에 있고 바깥으로 멀어지지 않음
+          if y0 < SIDE_MIN_M or y > y0 + OUT_DRIFT_M:
+            continue
         if 0.0 < d < CAR_MAX_M and v > 30 * KPH and v < v_ego + CAR_FAST and self.t - self.mine.get(i, -99.0) > MINE_S:
           now[i] = self.seen.get(i, 0.0) + dt
       self.seen = now
+      if len(self.first_y) > 80:
+        self.first_y = {k: v for k, v in self.first_y.items() if k in now}
       if self.open_at is not None and any(t >= CAR_S for t in now.values()):
         self._learn(self.open_at)
         self.open_at = None
         self.car_t = TRY_S
     else:
       self.seen = {}
+      self.first_y = {}
       self.open_at = None
     self.car_t = max(0.0, self.car_t - dt)
 

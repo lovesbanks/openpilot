@@ -72,7 +72,8 @@ def test_toward_on_curve_or_left_fork(monkeypatch):
   try:
     d = _dh()
     out = [_step(d, _cs(torque=1.0, pressed=True)) for _ in range(24)]
-    assert "laneLeft" in out                    # 왼쪽 분기 + 왼쪽(양수) 힘
+    assert not any(out) and not d.k9_noo.notice and d.k9_noo.log.endswith(":LAMP")   # 12-25 진욱님: 왼쪽 분기는 깜빡이를 켰을 때만
+    assert not any(_step(d, _cs()) for _ in range(200))
   finally:
     CM = saved
 
@@ -348,7 +349,7 @@ def test_oncoming_left_lane_blocks_start_unless_pushed(monkeypatch):
   import openpilot.selfdrive.controls.lib.desire_helper as dh
   monkeypatch.setattr(dh, "target_front_clear", lambda rs, left: True)
   monkeypatch.setattr(DesireHelper, "_is_last_lane", staticmethod(lambda side: False))
-  cm = N(atcType="fork left prepare", xDistToTurn=1800, nRoadLimitSpeed=100)
+  cm = N(atcType="atc left", xDistToTurn=1800, nRoadLimitSpeed=100)   # 왼쪽 분기(fork left)는 12-25부터 깜빡이로만
 
   def run(d, cs, n=60):
     return any(d._k9_noo_observe(cs, cm, RS, True, False) for _ in range(n))

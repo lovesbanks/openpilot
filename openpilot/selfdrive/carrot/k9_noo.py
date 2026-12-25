@@ -46,6 +46,7 @@ def side_traffic(objects, left, y_range=TRAFFIC_Y):
 
 
 NAVI_BUS = 0x40        # 티맵 차로 표시 중 버스전용차로로 추정하는 값(desire_helper.K9_NAVI_BUS와 같음)
+NAVI_REC = 0x80        # 티맵 추천 차로(desire_helper.K9_NAVI_REC와 같음)
 NAVI_IN_HOLD_S = 2.0   # 티맵이 '지금 경로 차로'라고 2초 넘게 말해야 멈춤(차로 번호가 가끔 틀림)
 
 
@@ -85,6 +86,153 @@ def navi_exit_state(lane, left, dist):
     return ""
 
 
+# K9(12-25 진욱님): 지금 몇 차로인지는 카메라가 본 왼쪽 도로 끝까지 거리로 셈. 티맵 '지금 차로'는 로그에서 자주 틀리거나 8초쯤 늦음.
+# 로그 00000206: 1차로 2.0~3.7m, 2차로 5.1~6.9m, 3차로 7.4~8.6m. 표준편차가 크면(왼쪽이 열리는 곳 등) 모름으로 봄
+CAM_LANE_BANDS = ((1.6, 4.2), (4.8, 6.9), (7.2, 10.0))
+CAM_LANE_STD = (0.8, 0.8, 1.0)   # 차로마다 허용하는 흔들림
+CAM_LANE_KEEP_S = 3.0        # 잠깐 못 세어도 차로를 옮기지 않았으면 이만큼은 그대로 봄
+CAM_LANE_HOLD_S = 1.0
+FORK_POINT_M = 180.0         # 티맵 차로 그림의 지점이 분기와 이만큼 안이면 분기 자체의 그림(그림 거리는 3~4초마다만 바뀌어 로그에서 140m까지 어긋남. 12-25: 150 → 180)
+CAM_LANE_MEM_S = 30.0        # K9(12-25): 차로를 옮기지 않았으면 마지막으로 센 차로를 이만큼 기억(분기 차로 판단에만 씀)
+UNKNOWN_HOLD_M = 1500.0      # 지금 차로를 전혀 모르면 분기가 이보다 멀 때만 기다림(로그 00000206 1118초: 합류해 맨 오른쪽 차로면 여러 번 옮겨야 함)
+CAM_SURE_S = 15.0
+CAM_MEM_OUT_M, CAM_MEM_OUT_S = 0.9, 3.0   # 도로 끝이 기억한 차로 범위를 이만큼 벗어난 채 이어지면(길이 넓어짐·손으로 옮김) 기억을 버림
+STAY_SURE_M = 700.0          # 분기가 이보다 가까우면 차로 번호가 확실할 때만 '그대로 가기'(4차로를 3차로로 잘못 세어 출구를 놓치지 않게)
+OTHER_PIC_M = 1500.0         # 분기 그림이 아직 없으면 이보다 멀 때만 그대로 기다림(가까우면 미리 옮김. 출구를 놓치지 않게)
+
+
+class CamLane:
+  """왼쪽부터 센 지금 차로(1~3). 모르면 0. 1초 이어져야 인정하고, 못 세면 3초까지 유지. 차로를 옮기는 중이면 지움."""
+
+  def __init__(self):
+    self.lane = self._cand = 0
+    self._t = self._keep = 0.0
+    self._mem, self._mem_t, self._out_t = 0, 0.0, 0.0
+
+  def known(self):
+    """지금 차로. 잠깐 못 세면 옮기지 않은 동안 마지막으로 센 값(30초까지). 로그 00000207 1676초: 2차로인데 왼쪽 도로 끝이 흔들려
+    1.6초 놓친 사이 '1·2차로 다 됨' 판단이 풀려 1차로로 옮겨 감."""
+    return self.lane or (self._mem if self._mem_t > 0.0 else 0)
+
+  def sure(self):
+    """분기 700m 안에서도 믿을 차로. 지금 세고 있거나, 1·2차로로 센 지 15초 안이고 도로 끝이 그 근처에 있으면 그 값(교차검증 12-25,
+    로그 00000207 1687초: 도로 끝이 6.6~7.6m로 2·3차로 사이라 16초 못 셈)."""
+    return self.lane or (self._mem if self._mem in (1, 2) and self._mem_t > CAM_LANE_MEM_S - CAM_SURE_S and self._out_t <= 0.0 else 0)
+
+  def update(self, dt, left_edge_m, std, moving=False):
+    if moving:
+      self.__init__()
+      return 0
+    cand = next((i for i, (a, b) in enumerate(CAM_LANE_BANDS, 1) if a <= left_edge_m <= b and 0.0 <= std <= CAM_LANE_STD[i - 1]), 0)
+    self._t = self._t + dt if cand and cand == self._cand else 0.0
+    self._cand = cand
+    if cand and self._t >= CAM_LANE_HOLD_S:
+      self.lane, self._keep = cand, CAM_LANE_KEEP_S
+    else:
+      self._keep = max(0.0, self._keep - dt)
+      if self._keep <= 0.0:
+        self.lane = 0
+    if self.lane:
+      self._mem, self._mem_t, self._out_t = self.lane, CAM_LANE_MEM_S, 0.0
+    elif self._mem_t > 0.0:
+      a, b = CAM_LANE_BANDS[self._mem - 1]
+      # 교차검증(12-25, 로그 00000206 1118초): 1차로로 기억한 채 길이 넓어짐 → 도로 끝이 멀어지면 기억을 버림
+      self._out_t = 0.0 if a - CAM_MEM_OUT_M <= left_edge_m <= b + CAM_MEM_OUT_M else self._out_t + dt
+      self._mem_t = 0.0 if self._out_t >= CAM_MEM_OUT_S else max(0.0, self._mem_t - dt)
+    return self.lane
+
+
+def route_lanes(lane, dist, behind=100.0):
+  """티맵 차로 그림에서 경로로 갈 수 있는 차로 번호(왼쪽부터 1). 추천 표시(0x80)가 있으면 추천 차로만.
+  반환 (차로 목록, 전체 차로 수, 분기를 알려 주는 그림인지). 쓸 수 없으면 ([], 0, False)"""
+  try:
+    if lane is None or not bool(lane.visible):
+      return [], 0, False
+    n, at = int(lane.count), float(lane.distanceM)
+    avail, turn, etc = ([int(v) for v in q] for q in (lane.available, lane.turnInfo, lane.etcInfo))
+    if not 1 <= n <= 16 or len(avail) < n or not 0 <= at <= dist + behind:
+      return [], 0, False
+    turn += [0] * n
+    etc += [0] * n
+    oks = [i for i in range(1, n + 1) if 0 < avail[i - 1] <= 0x3f and not avail[i - 1] & ~turn[i - 1] and not etc[i - 1] & NAVI_BUS]
+    rec = [i for i in oks if etc[i - 1] & NAVI_REC]
+    return rec or oks, n, bool(rec) or abs(at - dist) <= FORK_POINT_M
+  except Exception:
+    return [], 0, False
+
+
+def lane_sure(lane, live, oks):
+  """지금 차로가 갈 수 있는 차로라고 믿어도 되는가. 카메라가 지금 1·2차로로 세고 있거나, 티맵 '지금 차로'도 갈 수 있는 차로일 때.
+  3차로는 4차로와 헷갈릴 수 있고(도로 끝이 멀면 9~10m로만 나옴), 기억한 번호는 틀릴 수 있어 티맵도 맞아야 함."""
+  try:
+    return live in (1, 2) or int(lane.currentLane) in oks
+  except Exception:
+    return False
+
+
+def lane_hold(lane, cur, left, dist, live=None):
+  """분기 쪽으로 미리 옮기는 것을 멈출 이유. cur: 카메라로 센 지금 차로(0 = 모름).
+  'KEEP' 옆 차로는 경로로 갈 수 없는 차로(먼저 빠지는 출구 등)인데 지금 차로는 갈 수 있음, 또는 갈 수 있는 차로가 반대쪽에만 있음
+  'STAY' 지금 차로와 옆 차로가 모두 경로로 갈 수 있음 → 지금 차로 그대로. live: 카메라가 지금 세고 있는 차로(기억이면 0)
+  ''     막지 않음(그림이나 차로 번호를 모를 때 포함)"""
+  oks, n, fork = route_lanes(lane, dist, FORK_POINT_M)      # 그림 거리는 늦게 바뀌어 분기보다 뒤로 보일 수 있음(교차검증 12-25)
+  if not oks or cur > n:
+    return ""
+  if cur < 1:
+    # K9(12-25): 갈 수 있는 차로가 여럿인데 지금 차로를 모르면 옮기지 않고 기다림(이미 갈 수 있는 차로에 있을 수 있음)
+    return "UNK" if len(oks) >= 2 and dist > UNKNOWN_HOLD_M else ""
+  tgt = cur - 1 if left else cur + 1
+  if cur not in oks:
+    return "" if any(i < cur if left else i > cur for i in oks) else "KEEP"
+  if tgt not in oks:
+    return "KEEP"
+  # K9(12-25 진욱님 "가는 차선으로 바꾸지 말고"): 가운데로 모는 규칙(MID)을 없앰. 지금 차로와 옆 차로가 모두 경로로 갈 수 있으면 그대로 감
+  own = abs(float(lane.distanceM) - dist) <= FORK_POINT_M     # 분기 자체의 그림
+  if not own and not fork:                                    # 분기 앞 다른 갈림길 그림: 분기에서 어느 차로인지는 아직 모름
+    edge = cur - 1 if left else n - cur                       # 분기 쪽 끝까지 남은 차로 수
+    return "STAY" if dist > OTHER_PIC_M and edge <= 2 else ""
+  if dist > STAY_SURE_M or (own and lane_sure(lane, cur if live is None else live, oks)):
+    return "STAY"
+  return ""
+
+
+NEW_LANE_WAIT_S = 40.0       # 막 열린 옆 차로는 이만큼 지켜봄(교차검증: 12초면 합류 차로가 끝나는 곳에서 옮길 수 있음)
+NEW_LANE_FREE_M, NEW_LANE_FREE_S = 350.0, 25.0   # 분기가 350m 또는 25초 거리보다 가까우면 기다리지 않음
+NEW_LANE_V_MAX = 70.0 / 3.6  # 빠른 길에서는 예전 그대로(교차검증: 두 차로 옮겨야 하는 출구를 놓칠 수 있음)
+PUSH_CAR_Y_M, PUSH_CAR_D, PUSH_CAR_S = 3.0, (-3.0, 15.0), 4.0   # 반대쪽 차가 이렇게 붙어 있었으면 핸들 힘은 '피하기'
+NO_LANE_M = 1.7              # 내 차선 바깥으로 도로 끝까지 이보다 좁으면 차로 없음
+
+
+class NewLane:
+  """K9(12-25) 옆 차로가 막 열렸는지. 로그 00000208(서부간선로): 939초 열린 지 3초 만에 옮기기 시작해 진욱님이 반대로 밈,
+  1499초에는 곧 없어지는 합류 차로로 들어가려 해 반대로 밈."""
+
+  def __init__(self):
+    self.none_t = 0.0      # '차로 없음'이 이어진 시간
+    self.open_t = 1e3      # 열린 뒤 지난 시간(없던 것을 본 적 없으면 큰 값)
+
+  def update(self, dt, line_y, edge_y, line_prob, edge_std, moving=False):
+    if moving:
+      self.__init__()
+      return self.open_t
+    self.open_t = min(1e3, self.open_t + dt)
+    w = abs(edge_y) - abs(line_y)
+    if not (line_prob > 0.5 and edge_std < 1.0 and w == w):
+      return self.open_t
+    self.none_t = self.none_t + dt if w < NO_LANE_M else 0.0
+    if self.none_t >= 1.0:
+      self.open_t = 0.0      # 아직 없음 = 열린 지 0초
+    return self.open_t
+
+  def wait(self, dist, v):
+    return v < NEW_LANE_V_MAX and dist > max(NEW_LANE_FREE_M, v * NEW_LANE_FREE_S) and self.open_t < NEW_LANE_WAIT_S
+
+
+def car_beside(objs):
+  """옆 차가 바짝 붙어 있는가. 로그 00000208 1493~1499초: 왼쪽 2.5m로 지나는 차를 피해 오른쪽으로 민 힘을 '분기로 옮기라'로 알아들음."""
+  return any(PUSH_CAR_D[0] < float(o.dRel) < PUSH_CAR_D[1] and abs(float(o.yRel)) < PUSH_CAR_Y_M for o in objs)
+
+
 class NooObserver:
   def __init__(self):
     self.ok_t = 0.0
@@ -102,7 +250,7 @@ class NooObserver:
 
   def update(self, dt, atc_type, dist, highway, lateral_active, lane_change_running, earlier_exit,
              is_last_lane, line_raw, lane_seen_frames, side_available, bsd, bsd_hold, side_object, front_clear, hand,
-             traffic=False, learned_here=0.0, navi="", hand_toward=False, beyond=False):
+             traffic=False, learned_here=0.0, navi="", hand_toward=False, beyond=False, hold=""):
     """돌려주는 값: 기록 문자열("" = 해당 없음). 형식 K9NOO:<L|R>:<남은거리>:<GO|OK|사유>"""
     self.log = ""
     self.start = False
@@ -133,6 +281,8 @@ class NooObserver:
     self.side = side
     if is_last_lane:
       reason = "LAST"       # 이미 그쪽 끝 차로: 옮길 필요 없음
+    elif hold:
+      reason = "T" + hold   # K9(12-25) 카메라로 센 차로 + 티맵 그림: 지금 차로를 지킴(TKEEP) / 가운데 차로라 멈춤(TMID)
     elif self.navi_in_t >= NAVI_IN_HOLD_S:
       reason = "TIN"        # 티맵: 지금 차로가 이미 출구(경로) 차로
     elif navi in ("AWAY", "EDGE"):

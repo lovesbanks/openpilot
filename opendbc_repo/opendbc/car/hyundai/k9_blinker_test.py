@@ -12,6 +12,8 @@ HALF_NS = 350_000_000        # 순정: 0.35초 켜짐 / 0.35초 꺼짐 (K9 로�
 PERIOD_NS = 60_000_000
 FRESH_NS = 250_000_000
 LEFT, RIGHT = 1, 2
+CAM_LEVER, CAM_PULSE = 3, 4   # 옆 카메라 시험
+PULSE_NS = 500_000_000
 
 
 DRIVE_NS = 118_000_000_000   # 판다 한도 120초보다 조금 짧게(신호 대기 포함)
@@ -71,23 +73,27 @@ def frame(stock, side, lamp):
 
 
 class K9BlinkerTest:
-  """설정값이 0이었다가 1(왼쪽)·2(오른쪽)로 바뀔 때 한 번만 실행. 다시 하려면 0으로 돌렸다가 고른다."""
+  """설정값이 0이었다가 1(왼쪽)·2(오른쪽)로 바뀔 때 한 번만 실행. 다시 하려면 0으로 돌렸다가 고른다.
+  3·4(12-25)는 화살표 없이 옆 카메라만 켜지는지 보는 왼쪽 시험: 3 = 레버 자리만, 4 = 등 자리를 0.5초마다 신호 하나씩만.
+  로그에서 카메라는 마지막 등 신호 뒤 0.9초쯤까지 켜져 있었다. 3·4는 깜빡이 시험 통과로 세지 않는다."""
 
   def __init__(self):
     self.armed = False
     self.side = 0
+    self.selection = 0
     self.start = self.last = 0
     self.sent = 0
     self.echo, self.echo_ts, self.pre_lit = 0, 0, False
     self.passed = 0           # 3초 시험을 끝까지 보냄: 1 = 차가 등을 켰다고 표시함, 2 = 표시 없음(계기판만이거나 반응 없음)
 
   def update(self, selection, now, stock, stock_ts, parked):
-    if selection not in (LEFT, RIGHT):
+    if selection not in (LEFT, RIGHT, CAM_LEVER, CAM_PULSE):
       self.armed, self.side = selection == 0, 0
       return []
     if self.armed:
       self.armed = False
-      self.side, self.start, self.last, self.sent, self.echo, self.pre_lit = selection, now, 0, 0, 0, False
+      self.selection = selection
+      self.side, self.start, self.last, self.sent, self.echo, self.pre_lit = RIGHT if selection == RIGHT else LEFT, now, 0, 0, 0, False
     # 운전자 레버·비상등이 켜지면 바로 끝
     clean = _clean(stock)
     over = now - self.start >= TRIAL_NS
@@ -97,16 +103,17 @@ class K9BlinkerTest:
     if self.side and lamp_bit and self.sent and not self.pre_lit and stock_ts != self.echo_ts:
       self.echo_ts = stock_ts   # 새로 받은 순정 신호마다 한 번만 셈
       self.echo += 1            # 차(BCM)가 자기 신호에 그쪽 등을 켰다고 표시함 = 차가 우리 신호를 받아들임
-    if self.side and over and self.sent >= TEST_OK_FRAMES:
+    if self.side and over and self.sent >= TEST_OK_FRAMES and self.selection in (LEFT, RIGHT):
       self.passed = 1 if self.echo >= 2 else 2
-    if selection != self.side or not parked or clean is None or stock_ts <= 0 or not 0 <= now - stock_ts <= FRESH_NS or over:
+    if not self.side or selection != self.selection or not parked or clean is None or stock_ts <= 0 or not 0 <= now - stock_ts <= FRESH_NS or over:
       self.side = 0
       return []
-    if self.last and now - self.last < PERIOD_NS:
+    if self.last and now - self.last < (PULSE_NS if selection == CAM_PULSE else PERIOD_NS):
       return []
     self.last = now
     self.sent += 1
-    return [frame(clean, self.side, (now - self.start) // HALF_NS % 2 == 0)]
+    lamp = selection == CAM_PULSE or (selection != CAM_LEVER and (now - self.start) // HALF_NS % 2 == 0)
+    return [frame(clean, self.side, lamp)]
 
 
 class K9AutoBlinker:

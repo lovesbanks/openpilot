@@ -219,3 +219,52 @@ def test_cut_then_long_stop_is_still_remembered():
   _wind(m, "L", 2.0, 40, 190, 0.0)
   _wind(m, "L", 0.0, 190, 0, 0.0)
   assert m.entries[0]["s"] == -1
+
+
+def _gains(mem, side="R", help_s=0.0, against_s=0.0):
+  """_turn과 같은 회전을 돌며 회전 중 꺾는 양(gain)의 최솟값을 돌려줌."""
+  sg = 1.0 if side == "L" else -1.0
+  lo = 1.0
+  for k in range(120):
+    mem.update(DT, LAT - (60 - k * 0.5) * M, LON, 0.0, 5.0, 0.0, False, 0.0, True, side, 60 - k * 0.5)
+    assert mem.gain == 1.0                               # 회전 전에는 줄이지 않음
+  for k in range(140):
+    a = 200.0 * (1 - abs(k - 70) / 70)
+    t = k * DT
+    press = 1.0 <= t < 1.0 + help_s + against_s
+    tq = sg * (100 if t < 1.0 + help_s else -100)
+    mem.update(DT, LAT, LON, 90 * k / 140, 4.0, sg * a, press, tq, True, side if k < 60 else "", 0.0)
+    lo = min(lo, mem.gain)
+  for _ in range(10):
+    mem.update(DT, LAT, LON, 90, 4.0, 0.0, False, 0.0, True, "", 0.0)
+  assert mem.gain == 1.0                                 # 회전이 끝나면 원래대로
+  return lo
+
+
+def test_push_back_yields_now_and_turns_wider_next_time():
+  """12-25 진욱님 "우회전 너무 많이 감아"(로그 00000203 1519.9초: 반대로 0.6초 밂)."""
+  m = TurnMemory()
+  assert _gains(m) == 1.0                                # 손 없이 잘 돈 회전: 그대로
+  assert _gains(m, against_s=0.6) == 1.0                 # 미는 그 회전에서는 바꾸지 않고 배우기만 함
+  assert m.entries and m.entries[0]["w"] == 1 and m.state.endswith("W+1")
+  m = TurnMemory(m.dumps())                              # 껐다 켜도 남음
+  assert _gains(m) == 0.90                               # 다음부터 그 교차로는 10% 덜 꺾음
+  assert m.entries[0]["w"] == 1                          # 손 없이 돌면 그대로 유지
+  assert _gains(m, against_s=0.6) == 0.90 and m.entries[0]["w"] == 2
+  assert _gains(m) == 0.85
+  assert _gains(m, against_s=0.6) == 0.85 and m.entries[0]["w"] == 2    # 2단계가 끝
+  assert _gains(m, help_s=1.5) == 0.85 and m.entries[0]["w"] == 1      # 줄였더니 모자라 회전 쪽으로 거들면 한 단계 되돌림
+  assert _gains(m, help_s=1.5) == 0.90
+  assert _gains(m, side="L") == 1.0                      # 같은 곳 반대쪽 회전은 별개
+
+
+def test_short_touch_does_not_change_turn():
+  m = TurnMemory()
+  assert _gains(m, against_s=0.3) == 1.0 and m.entries == []
+
+
+def test_old_entry_pushed_back_counts_as_wide_1():
+  """예전 기록: 반대로 밀어 -2점인 교차로(12-25 아침 좌회전)는 바로 1단계."""
+  m = TurnMemory(json.dumps([{"lat": LAT, "lon": LON, "hdg": 0.0, "side": "L", "s": -2, "q": 1}]))
+  assert _gains(m, side="L", against_s=0.6) == 0.90 and m.entries[0]["w"] == 1   # 예전 기록은 한 번 더 밀어도 1단계부터
+  assert _gains(m, side="L", against_s=0.6) == 0.90 and m.entries[0]["w"] == 2

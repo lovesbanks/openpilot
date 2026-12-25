@@ -23,7 +23,7 @@ echo "[3/4] 설정 JSON"
 python3 -c "import json;json.load(open('openpilot/selfdrive/carrot_settings.json',encoding='utf-8'))" || fail=1
 
 echo "[4/4] K9 시험"
-TESTS="$(ls openpilot/selfdrive/carrot/tests/test_k9_*.py openpilot/selfdrive/controls/tests/test_k9_*.py 2>/dev/null) \
+TESTS="$(ls openpilot/selfdrive/carrot/tests/test_k9_*.py openpilot/selfdrive/controls/tests/test_k9_*.py openpilot/selfdrive/selfdrived/tests/test_k9_*.py 2>/dev/null) \
   openpilot/selfdrive/controls/tests/test_atc_dashed_lane.py openpilot/selfdrive/carrot/server/tests/test_settings_schema.py"
 if [ -n "${K9_TEST_RUNNER:-}" ]; then
   $K9_TEST_RUNNER $TESTS -q || fail=1

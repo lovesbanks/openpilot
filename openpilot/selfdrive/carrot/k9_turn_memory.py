@@ -32,6 +32,19 @@ OVER_S = 0.15            # 이만큼 이어지면 일찍 감기를 멈춤
 TURN_ON, TURN_OFF, TURN_MIN = 45.0, 25.0, 80.0   # 핸들 각도(도): 회전 시작·끝, 이보다 덜 꺾은 것은 배우지 않음
 HELP_S = 1.0             # 거든 시간이 이만큼 넘어야 '거듦'
 CLEAN_S = 0.4            # 손 힘이 이만큼 아래면 '손 없이 잘 돎'
+# K9(12-25 진욱님 "우회전 너무 많이 감아", "좌회전 너무 많이 감겼어"; 로그 00000203 1514~1520초·00000207 4260초):
+# 조향 목표는 모델이 그린 길 그대로였고 그 길이 회전 끝에서 6~9도 더 돌게 그려짐 → 진욱님이 반대로 밀어 풂.
+# 반대로 민 교차로를 '크게 돌 곳'으로 기억해 다음부터 그 회전에서 꺾는 양을 조금 줄임.
+PUSH_S = 0.4             # 회전 반대쪽으로 이만큼 밀면 '너무 감김'
+WIDE_GAIN = {1: 0.90, 2: 0.85}     # 크게 돌기 1·2단계에서 꺾는 양
+WIDE_MAX = 2
+
+
+def wide_level(e):
+  """크게 돌기 단계(0~2). 예전 기록(w 없음)은 '반대로 밀어 -2점'이면 1단계로 봄."""
+  if e is None:
+    return 0
+  return int(min(WIDE_MAX, max(0, e.get("w", 1 if e.get("s", 0) <= -2 else 0))))
 
 
 def level(e):
@@ -53,7 +66,8 @@ def load(data):
     for e in json.loads(data) if data else []:
       if e.get("side") in ("L", "R"):
         out.append({"lat": float(e["lat"]), "lon": float(e["lon"]), "hdg": float(e["hdg"]) % 360.0, "side": e["side"],
-                    "s": max(SCORE_MIN, min(SCORE_MAX, int(e["s"]))), "q": int(e.get("q", 0))})
+                    "s": max(SCORE_MIN, min(SCORE_MAX, int(e["s"]))), "q": int(e.get("q", 0)),
+                    **({"w": max(0, min(2, int(e["w"])))} if "w" in e else {})})
   except Exception:
     return []
   return out[-MAX_ENTRIES:]
@@ -87,6 +101,7 @@ class TurnMemory:
     self.side_t = {"L": 99.0, "R": 99.0}   # 그쪽 회전 안내를 마지막으로 본 뒤 지난 시간
     self._reset()
     self.early = 0.0         # 지금 핸들을 일찍 감을 시간(초)
+    self.gain = 1.0          # 지금 회전에서 꺾는 양(1.0 = 그대로, 줄이기만 함)
     self.early_side = ""
     self.cut = False         # 이번 회전에서 과하게 감겨 일찍 감기를 멈춤
     self.over_t = 0.0
@@ -126,6 +141,12 @@ class TurnMemory:
     if abs(angle) < 15.0 and v_ego > 1.0:
       self.hdg = hdg
     learned = self._learn(dt, lat, lon, v_ego, angle, pressed, torque, active)
+    # 크게 돌기: 회전 중(핸들 45도 넘은 뒤 ~ 25도 아래로 풀릴 때까지)에만
+    t = self.turn
+    self.gain = 1.0
+    if t is not None and applied:
+      # 교차검증(12-25): '미는 그 회전에서 바로 줄이기'는 뺌 — 밀었다가 다시 회전 쪽으로 거든 회전(로그 00000203 866초)에서 덜 꺾게 됨
+      self.gain = WIDE_GAIN.get(t.get("wl", 0), 1.0)
     # 일찍 감기: 회전 지점 앞 60m부터, 회전이 절반쯤(핸들 200도) 갈 때까지
     self.early, self.early_side = 0.0, ""
     if nav_side and self.hdg is not None and -15.0 < dist < STEER_NEAR_M:
@@ -176,7 +197,8 @@ class TurnMemory:
       # 회전 안내가 5초 안에 있었고, 똑바로 가던 방향을 알고, 움직이는 중일 때만
       if side and self.side_t[side] < 5.0 and self.hdg is not None and v_ego > 1.0 and ExitMemory._gps_ok(lat, lon):
         self.turn = {"side": side, "lat": lat, "lon": lon, "hdg": self.hdg, "t": 0.0, "on": 0.0, "toward": 0.0, "against": 0.0, "max": 0.0,
-                     "used": self.used_t[side] < 5.0, "cut": self.cut_t[side] < 5.0 or (self.cut and self.zone[0] == side)}
+                     "used": self.used_t[side] < 5.0, "cut": self.cut_t[side] < 5.0 or (self.cut and self.zone[0] == side),
+                     "wl": wide_level(find(self.entries, lat, lon, self.hdg, side, SAME_M))}
         self.used_t[side] = self.cut_t[side] = 99.0
       return False
     sg = 1.0 if t["side"] == "L" else -1.0
@@ -205,23 +227,30 @@ class TurnMemory:
       e = find(self.entries, t["lat"], t["lon"], t["hdg"], t["side"], SAME_M)
       s = e["s"] if e is not None else 0
       delta = min(delta, (2 if s >= 3 else 0 if s == 2 else -1) - s if s >= 0 else -1)
-    return self._store(t, delta)
+    # 크게 돌기 점수: 반대로 밀었으면 +1, 줄여 준 회전에서 회전 쪽으로 거들었으면(이번엔 모자람) -1
+    wd = 1 if over >= PUSH_S and over >= 1.5 * help_ else -1 if t.get("wl", 0) > 0 and help_ >= HELP_S and help_ >= 1.5 * over else 0
+    return self._store(t, delta, wd)
 
-  def _store(self, t, delta):
+  def _store(self, t, delta, wd=0):
     e = find(self.entries, t["lat"], t["lon"], t["hdg"], t["side"], SAME_M)
-    self.state = f"LEARN:{delta:+d}"
+    self.state = f"LEARN:{delta:+d}" + (f":W{wd:+d}" if wd else "")
     too_much = t["cut"] or (delta == -2 and t["used"])
     if e is None:
       if delta == 0 or (delta < 0 and not too_much):
-        return False            # 문제 없던 교차로는 저장하지 않음
+        if wd <= 0:
+          return False            # 문제 없던 교차로는 저장하지 않음
+        delta = 0                 # 크게 돌기만 새로 저장
       e = {"lat": t["lat"], "lon": t["lon"], "hdg": t["hdg"], "side": t["side"], "s": 0, "q": 0}
       self.entries.append(e)
     e["q"] = 1 + max(x["q"] for x in self.entries)      # 최근에 간 순서
+    # 교차검증: 예전 기록(w 없음, 1단계로 봄)은 한 번 더 밀어도 1단계부터 시작
+    e["w"] = int(min(WIDE_MAX, max(0, wide_level(e) + (wd if "w" in e or wd < 0 else 0)))) if wide_level(e) > 0 and "w" not in e \
+        else int(min(WIDE_MAX, max(0, wide_level(e) + wd)))
     # 0점 아래로는 '일찍 감아서 과했을 때'만 내려감. 이미 0점 아래면 손 없이 잘 돌아도 그대로 두고, 거들면 올라감
     if e["s"] < 0 and delta < 0 and not too_much:
       delta = 0
     e["s"] = max(SCORE_MIN if too_much or e["s"] < 0 else 0, min(SCORE_MAX, e["s"] + delta))
-    if e["s"] == 0:
+    if e["s"] == 0 and e["w"] == 0:
       self.entries.remove(e)
     if len(self.entries) > MAX_ENTRIES:
       self.entries.remove(min(self.entries, key=lambda x: x["q"]))

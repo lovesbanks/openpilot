@@ -159,6 +159,27 @@ def test_host_frames_pass_panda_for_whole_trial():
     assert asked == passed and asked > 40 and 26 <= out <= 31, (asked, passed, out)
 
 
+def test_side_camera_trials_pass_panda_without_blinking_and_never_count():
+  # 3: 레버 자리만(등 자리는 한 번도 안 켬), 4: 등 신호를 0.5초마다 하나씩만. 모두 왼쪽, 3초 안, 깜빡이 시험 통과로 안 셈
+  for sel, low, high in ((3, 26, 31), (4, 5, 6)):
+    p, t = Panda(), K9BlinkerTest()
+    p.step()
+    t.update(0, 0, IDLE, 0, True)
+    out, asked = [], 0
+    for i in range(600):
+      r = p.step(10_000, stock=IDLE if i % 10 == 0 else None)
+      if r:
+        out.append((i, r))
+      for m in t.update(sel, p.now * 1000, IDLE, p.now * 1000, True):
+        asked += 1
+        assert p.tx(m)
+    assert low <= len(out) <= high and out[-1][0] - out[0][0] <= 300 and t.passed == 0, (sel, asked, len(out))
+    for _, r in out:
+      assert r[5] == IDLE[5] | 4 and r[7] == IDLE[7] and bool(r[2] & 0x08) == (sel == 4)
+    assert t.update(sel, p.now * 1000 + 10**9, IDLE, p.now * 1000 + 10**9, True) == []      # 한 번만
+    assert t.update(1, p.now * 1000 + 2 * 10**9, IDLE, p.now * 1000 + 2 * 10**9, True) == []   # 0을 거치지 않고 바꾸면 실행 안 함
+
+
 DRIVE = bytes.fromhex("03 04 80 88 c0 00 10 05")      # K9 로그 000001f8-25, 주행 중 평소 신호
 
 

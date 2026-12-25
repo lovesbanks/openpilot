@@ -305,6 +305,10 @@ class VCruiseCarrot:
       self._paddle_mode = self.params.get_int("PaddleMode")
       self._cruise_button_mode = self.params.get_int("CruiseButtonMode")
       self._carrot_cruise_mode = self.params.get_int("CarrotCruiseMode")
+      try:
+        self._k9_set_minus_coast = self.params.get_int("K9SetMinusCoast")
+      except Exception:
+        self._k9_set_minus_coast = 0
       self._cancel_button_mode = self.params.get_int("CancelButtonMode")
       self._lfa_button_mode = self.params.get_int("LfaButtonMode")
       self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
@@ -760,6 +764,11 @@ class VCruiseCarrot:
           self.carrot_cruise_active = True
         elif self.v_ego_kph_set > self._cruise_speed_min and v_cruise_kph > self.v_ego_kph_set:
           v_cruise_kph = self.v_ego_kph_set
+        elif getattr(self, "_k9_set_minus_coast", 0) <= 0:
+          # K9(12-25 진욱님 "캐럿이 표시되면서 속도가 줄어들어 버려, 크루즈 작동 안 하고", 로그 00000203 2379초):
+          # 계기판 속도가 설정 속도와 같거나 높을 때 SET-를 누르면 '당근크루즈'(가속을 끊고 흘러가기)로 들어가
+          # 시속 115 → 80까지 25초 동안 줄었음. K9에서는 그 경우에도 설정 속도만 한 단계 내림.
+          v_cruise_kph = button_kph
         else:
           #self._cruise_control(-2, -1, "Cruise off (decelCruise)")
           self.carrot_cruise_active = True

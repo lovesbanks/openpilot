@@ -821,3 +821,14 @@ def test_parallax_plus_does_not_engage_or_skip_standstill(mode, enabled, active,
   CS.cruiseState.standstill = standstill
   assert helper._update_cruise_buttons(CS, CC, 80) == expected
   assert helper.carrot_cruise_active == (active and enabled)
+
+
+@pytest.mark.parametrize('coast,carrot,speed', [(0, False, 119), (1, True, 120)])
+def test_k9_set_minus_at_set_speed_lowers_speed_instead_of_coasting(coast, carrot, speed):
+  """K9(12-25, 로그 00000203 2379초): 계기판 속도 = 설정 속도일 때 SET-가 당근크루즈로 들어가 시속 115 → 80으로 줄었음."""
+  helper, CS, CC = make_cruise_helper(119, 3, carrot_cruise_active=False, cruise_enabled=True)
+  helper._prepare_buttons = lambda CS, v_cruise_kph, remote=None: (119, ButtonType.decelCruise, False)
+  helper.v_ego_kph_set = 120
+  helper._k9_set_minus_coast = coast
+  assert helper._update_cruise_buttons(CS, CC, 120) == speed
+  assert helper.carrot_cruise_active is carrot

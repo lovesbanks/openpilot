@@ -1039,7 +1039,7 @@ def test_gas_override_uses_vnavi_purple_only_while_vnavi_is_active(hud_module):
     ),
   }
   ov_vnavi = module.SetSpeedOverride().compute(sm_vnavi, set_speed_kph=60)
-  assert (ov_vnavi.active, ov_vnavi.label, ov_vnavi.speed_color_mode) == (True, "gas", 3)
+  assert (ov_vnavi.active, ov_vnavi.label, ov_vnavi.speed_color_mode) == (True, "페달", 3)
 
   sm_ext = {
     "longitudinalPlan": SimpleNamespace(cruiseTarget=0.0),
@@ -1051,4 +1051,4 @@ def test_gas_override_uses_vnavi_purple_only_while_vnavi_is_active(hud_module):
     ),
   }
   ov_ext = module.SetSpeedOverride().compute(sm_ext, set_speed_kph=60)
-  assert (ov_ext.active, ov_ext.label, ov_ext.speed_color_mode) == (True, "gas", 2)
+  assert (ov_ext.active, ov_ext.label, ov_ext.speed_color_mode) == (True, "페달", 2)

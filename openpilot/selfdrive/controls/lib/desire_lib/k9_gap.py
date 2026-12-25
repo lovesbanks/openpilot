@@ -4,6 +4,7 @@
 - 레이더(옆 차로 목록)와 카메라(모델이 본 앞차 중 그 차로에 있는 것) 둘 다 확인. 레이더 오류면 막음
 외부 의존성 없음(로그 재생·차량 공용)."""
 import math
+from types import SimpleNamespace
 
 FRONT_MIN_GAP_M = 25.0
 FRONT_GAP_TIME_S = 1.2
@@ -13,6 +14,34 @@ FRONT_TTC_MAX_DIST_M = 65.0
 REAR_BLOCK_M = 15.0
 REAR_CLOSING_M = 25.0
 VISION_PROB = 0.35
+
+
+FIXED_EGO_MIN = 50.0 / 3.6     # 내 차가 이보다 빠를 때만 아래를 씀
+FIXED_V_MAX = 6.0              # 땅 기준 이보다 느린 것(시속 22). 로그의 헛것은 거의 다 시속 20 아래(교차검증: 느린 화물차를 빼지 않게 8 → 6)
+FIXED_AHEAD_M = 5.0            # 앞으로 이 거리까지만(그보다 앞의 멈춘 것은 멈춘 차일 수 있어 그대로 막음)
+
+
+def fixed_beside(d, v_abs, v_ego):
+  """바로 옆·뒤를 스쳐 지나가는 고정물(가드레일·중앙분리대)인가.
+  K9(12-25 로그 00000204 986·1257·1465초): 시속 80으로 가는데 옆 -2~3m, 4.2~5.4m에 '시속 11~17' 물체가 계속 잡혀(중앙분리대)
+  깜빡이를 켠 추월이 5초 내내 막힘. 옆에서 나란히 가는 차라면 이렇게 느릴 수 없음(0.3초면 지나감)."""
+  return v_ego > FIXED_EGO_MIN and d <= FIXED_AHEAD_M and abs(v_abs) < FIXED_V_MAX
+
+
+def without_fixed(radar, v_ego):
+  """옆 차로 목록에서 위의 고정물만 뺀 레이더. 이상한 값이 있으면 원래 것을 그대로 돌려줌(막는 쪽)."""
+  try:
+    v_ego = float(v_ego)
+    drop = lambda o: bool(getattr(o, "status", True)) and fixed_beside(float(o.dRel), v_ego + float(o.vRel), v_ego)
+    one = lambda o: _NoLead if o is not None and drop(o) else o
+    return SimpleNamespace(radarErrors=radar.radarErrors, leadsLeft=[o for o in radar.leadsLeft if not drop(o)],
+                           leadsRight=[o for o in radar.leadsRight if not drop(o)],
+                           leadLeft=one(radar.leadLeft), leadRight=one(radar.leadRight))
+  except Exception:
+    return radar
+
+
+_NoLead = SimpleNamespace(status=False, dRel=0.0, vRel=0.0, vLead=0.0)
 
 
 def _front_blocked(d, v_rel, gap):
