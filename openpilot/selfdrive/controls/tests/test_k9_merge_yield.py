@@ -209,6 +209,7 @@ def test_cancelled_turn_lane_change_stays_cancelled():
   """교차검증: 진욱님이 취소한 회전 차로 옮기기는 '기다림'이 끼어도 같은 회전에서는 다시 하지 않음. 다음 회전은 새로."""
   import openpilot.selfdrive.controls.lib.desire_helper as dh
   h = dh.DesireHelper()
+  h.k9ExitOnly = False
 
   def step(kind, dist):
     cm = NS(atcType=kind, xDistToTurn=dist, carrotCmdIndex=0, carrotCmd="", carrotArg="")

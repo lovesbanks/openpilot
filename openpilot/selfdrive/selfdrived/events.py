@@ -492,44 +492,36 @@ def k9_cam_poor_alert(CP, CS, sm, metric, soft_disable_time, personality) -> Ale
                Priority.LOW if k9_hints.key else Priority.MID, VisualAlert.none, AudibleAlert.prompt if sound else AudibleAlert.none, .2)
 
 
-_k9_lever = [-10.0, False]
 _k9_left_car = [-10.0]   # 왼쪽에 차가 있던 마지막 시각
 
 
 def k9_return_alert(CP, CS, sm, metric, soft_disable_time, personality) -> Alert:
-  """추월 뒤 복귀 안내. 깜빡이로 추월하는 방식(K9OvertakeLever)이면 복귀도 깜빡이를 켜야 옮김(12-25 진욱님)."""
-  now = time.monotonic()
-  if now - _k9_lever[0] > 5.0:
-    try:
-      _k9_lever[1] = Params().get_int("K9OvertakeLever") > 0
-    except Exception:
-      _k9_lever[1] = True
-    _k9_lever[0] = now
-  title, text = ("오른쪽 차로로 돌아갈까요?", "뒤를 보고 오른쪽 깜빡이를 켜면 옮깁니다") if _k9_lever[1] else \
-      ("오른쪽 차로로 돌아갑니다", "안전하면 스스로 옮깁니다 · 핸들을 반대로 밀면 취소")
-  return Alert(title, text, AlertStatus.normal, AlertSize.mid, Priority.LOW, VisualAlert.none, AudibleAlert.prompt, .2)
+  """추월 뒤 복귀 안내(12-27 진욱님): 깜빡이를 켜면 바로, 반응이 없으면 5초 뒤 오른쪽을 보고 스스로."""
+  left = 5
+  try:
+    log_ = sm['modelV2'].meta.desireLog
+    if " |K9RT:" in log_:
+      left = int(log_.split(" |K9RT:", 1)[1].split(" |", 1)[0])
+  except Exception:
+    pass
+  text = f"{left}초 뒤 스스로 복귀 · 왼쪽으로 밀면 취소" if left > 0 else "오른쪽이 비면 들어갑니다 · 왼쪽으로 밀면 취소"
+  return Alert("오른쪽 깜빡이를 켜고 복귀하세요", text, AlertStatus.userPrompt, AlertSize.mid, Priority.MID, VisualAlert.none, AudibleAlert.prompt, .2)
 
 
 def k9_overtake_alert(CP, CS, sm, metric, soft_disable_time, personality) -> Alert:
-  """K9 추월 알림. 깜빡이로 추월하는 방식(K9OvertakeLever)이면 '자동'이라고 하지 않는다. 설정은 5초에 한 번만 읽음."""
+  """K9 추월 알림. 추월은 왼쪽 깜빡이를 켰을 때만."""
   now = time.monotonic()
-  if now - _k9_lever[0] > 5.0:
-    try:
-      _k9_lever[1] = Params().get_int("K9OvertakeLever") > 0
-    except Exception:
-      _k9_lever[1] = False
-    _k9_lever[0] = now
-  text = "깜빡이를 켜면 추월합니다" if _k9_lever[1] else "깜빡이를 켜면 바로 · 5초 뒤 안전하면 자동"
+  text = "왼쪽 깜빡이를 켜면 추월합니다"
   if getattr(CS, "leftBlindspot", False):
     _k9_left_car[0] = now
   left_car = 0.0 <= now - _k9_left_car[0] < 2.0     # K9(12-25): 후측방 경고가 깜박일 때 글이 왔다 갔다 하지 않게 2초 이어 감
-  if _k9_lever[1] and left_car:
+  if left_car:
     text = "왼쪽에 차가 있습니다. 지나간 뒤 깜빡이를 켜세요"
   try:
     quiet = " |K9AV:ASK:" in sm['modelV2'].meta.desireLog     # 8초 뒤부터는 소리 없이 화면에만(다른 알림 소리가 묻히지 않게)
   except Exception:
     quiet = False
-  if quiet and _k9_lever[1]:   # K9(12-25 진욱님 2번): 처음 8초만 크게, 그 뒤는 한 줄로 작게. 깜빡이로 추월하는 기능은 그대로
+  if quiet:   # K9(12-25 진욱님 2번): 처음 8초만 크게, 그 뒤는 한 줄로 작게. 깜빡이로 추월하는 기능은 그대로
     return Alert("왼쪽에 차 있음" if left_car else "추월하려면 깜빡이", "", AlertStatus.normal, AlertSize.small,
                  Priority.LOWEST, VisualAlert.none, AudibleAlert.none, .2)
   return Alert("왼쪽 추월할까요?", text, AlertStatus.normal, AlertSize.mid,
@@ -1247,7 +1239,7 @@ EVENTS: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.MID, VisualAlert.none, AudibleAlert.prompt, .2),
   },
   EventName.k9ReturnRight: {
-    ET.WARNING: k9_return_alert,
+    ET.PERMANENT: k9_return_alert,     # 핸들 보조만 켜져 있어도 보임(스스로 옮기기 전 안내라 반드시 떠야 함)
   },
   # K9: 진출·회전을 위한 차선변경이 대기 중임을 알림(원래는 대기 중 화면 표시가 없어 차가 안 움직이는 것처럼 보였음)
   EventName.k9ExitWaitRight: {

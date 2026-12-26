@@ -71,7 +71,7 @@
 | K9AtcForkStartDist / K9AtcTurnStartDist | 700 / 700 | 698m·699m에서 시작 확인 |
 | AutoTurnControlHighwaySpeed / K9HighwayRampMin | 80 / 68 | 70일 때 분기 앞 감속 확인, 80은 실차 미확인(12-24) |
 | K9LowSpeedTurnMin / PlanSteer / PlanGain | 10 / 15 / 100 | 저속 회전 추종 0.8~1.1 확인 |
-| K9NooMode | 2 | 작동. 오토크루즈 꺼도 작동, 예고 대기 없이 바로 옮김(12-22 진욱님) |
+| K9NooMode | 0 | 12-26 진욱님 지시로 끔. 스스로 하는 차로 변경은 오른쪽 분기로 빠져나가기뿐(묶음 70, desire_helper `_k9_exit_only`). 다시 켜거나 새로 만들지 말 것 |
 | K9ExitEarly | 2 | 진욱님 12-19: 진출 차로가 열리면 바로 출발. 실차 미확인 |
 | K9ExitMemMode | 2 | 학습·통과 확인. 기억한 나들목 앞 감속은 실차 미확인 |
 | K9LeadAvoidMode | 4 | 자동 추월·복귀(12-19). 판단만 확인, 자동 추월은 실차 미확인 |

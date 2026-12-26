@@ -514,14 +514,13 @@ def test_atc_is_directly_accessible_and_stock_settings_source_is_first(settings)
   steering = next(group for group in driving["groups"] if group["id"] == "STEER")
   lane_change = next(section for section in steering["sections"] if section["id"] == "STEER_LANECHANGE")
   assert lane_change["items"] == ["LaneChangeNeedTorque", "LaneChangeDelay", "LaneChangeBsd", "LaneLineCheck",
-                                  "K9LeadAvoidMode", "K9OvertakeAccel", "K9OvertakeFast",
-    "K9OvertakeColor", "K9MergeMode", "K9TunnelMode", "CcncLaneTypeDetection", "K9EdgeAvoidMode", "K9TruckShift", "K9RampMemMode"]  # K9 추가 항목
+                                  "K9LeadAvoidMode", "K9OvertakeAccel", "K9OvertakeFast", "K9TunnelMode", "CcncLaneTypeDetection", "K9EdgeAvoidMode", "K9TruckShift", "K9RampMemMode"]  # K9 추가 항목
   assert set(general["sections"][0]["items"]) == {
     "AutoTurnControl", "AutoTurnControlRightLaneChange", "AutoTurnControlSpeedTurn", "AutoTurnControlTurnEnd",
-    "AutoTurnMapChange", "K9AtcForkStartDist", "K9AtcTurnStartDist", "K9AtcForkAuto", "K9TurnLaneMode", "K9TurnMemMode", "K9TollMode", "K9BumpMode", "K9MergeYieldMode", "K9CamPoorMode", "K9AtcGapMode", "K9ExitEarly", "K9ForkCancelHold", "K9ExitHugMode", "K9ForkLateCut", "K9AtcLeftAuto", "K9CitySolidCross", "K9CityLanePrep", "K9NooNavi", "K9OvertakeBusBlock", "K9SignalPrep", "K9RainMode", "K9BlinkerTest", "K9AutoBlinker", "K9SideCam", "K9BlinkerLaneChange", "K9OvertakeLever", "K9PassLaneMin", "K9ExitMemMode", "K9NooMode", "K9StopObstacleMode", "K9CenterPassMode", "K9HighwayRampMin", "AutoTurnControlHighwaySpeed",  # K9 추가 항목
+    "AutoTurnMapChange", "K9AtcForkStartDist", "K9TurnMemMode", "K9TollMode", "K9BumpMode", "K9CamPoorMode", "K9ExitEarly", "K9ForkCancelHold", "K9ForkLateCut", "K9CitySolidCross", "K9OvertakeBusBlock", "K9SignalPrep", "K9RainMode", "K9BlinkerTest", "K9SideCam", "K9OvertakeLever", "K9ExitMemMode", "K9StopObstacleMode", "K9HighwayRampMin", "AutoTurnControlHighwaySpeed",  # K9 추가 항목
   }
   assert by_name["AutoTurnControlRightLaneChange"]["detail_parent"] == "AutoTurnControl"
-  assert (general["count"], stock["count"]) == (37, 9)  # K9 항목 추가
+  assert (general["count"], stock["count"]) == (23, 9)  # K9 항목 추가
   assert "UseHiPass" in tbt["items"]
   assert "UseHiPass" not in lane_change["items"]
   assert by_name["UseHiPass"]["default"] == 0

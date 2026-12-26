@@ -17,7 +17,7 @@ def test_applies_once_and_keeps_later_manual_changes():
   p = FakeParams({"K9PresetVersion": 0, "CustomSteerMax": 409, "K9EdgeAvoidMode": 1, "K9NooMode": 2})
   changed = kp.apply_k9_presets(p)
   assert ("CustomSteerMax", 409, 450) in changed and ("K9EdgeAvoidMode", 1, 2) in changed
-  assert all(c[0] != "K9NooMode" for c in changed)         # 이미 같은 값은 건드리지 않음
+  assert ("K9NooMode", 2, 0) in changed                    # 묶음 47(12-26): 스스로 옮기는 기능 끔
   assert p.s["K9PresetVersion"] == kp.PRESETS[-1][0]
   p.s["CustomSteerMax"] = 409                               # 진욱님이 메뉴에서 되돌림
   p.s["AutoTurnControlSpeedTurn"] = 0
@@ -53,7 +53,7 @@ def test_bundle_2_applies_on_top_of_bundle_1():
   p = FakeParams({"K9PresetVersion": 1, "CustomSteerMax": 409, "AutoTurnControlSpeedTurn": 0, "K9AtcTurnStartDist": 0})
   changed = kp.apply_k9_presets(p)
   assert {"AutoTurnControlSpeedTurn", "K9AtcTurnStartDist"} <= {c[0] for c in changed}
-  assert (p.s["AutoTurnControlSpeedTurn"], p.s["K9AtcTurnStartDist"], p.s["CustomSteerMax"], p.s["K9PresetVersion"]) == (13, 700, 409, kp.PRESETS[-1][0])
+  assert (p.s["AutoTurnControlSpeedTurn"], p.s["K9AtcTurnStartDist"], p.s["CustomSteerMax"], p.s["K9PresetVersion"]) == (13, 0, 409, kp.PRESETS[-1][0])   # 묶음 47에서 회전 전 차로 옮기기 끔
 
 
 def test_bundle_3_accel_and_comfort_brake():

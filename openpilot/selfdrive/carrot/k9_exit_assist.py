@@ -27,6 +27,64 @@ def fork_start_dist(v_ms, lanes):
   return min(MAX_DIST, BASE_DIST + lanes * SEC_PER_LANE * v_ms)
 
 
+# ---- 오른쪽으로 나가기 전에 미리 80까지(12-26 진욱님 "100키로에서 속도 80까지 줄여주는 로직, 너무 줄이지 말고") ----
+SLOW_KPH = 80.0                  # 이 규칙은 이보다 느리게 만들지 않음(램프 커브 감속은 원래대로 따로)
+SLOW_DONE_M = 400.0              # 분기점 이 거리 앞에서 80이 되게(나가는 차로는 대개 200~400m 앞에서 열림)
+SLOW_MAX_M = 1100.0              # 이보다 멀면 하지 않음
+SLOW_DECEL = 0.5                 # m/s^2, 부드럽게. 늦게 시작해도 이보다 세게 줄이지 않음
+
+
+SLOW_EDGE_M = 5.2                # 차 가운데~오른쪽 도로 끝이 이 안이면 맨 오른쪽 차로(차로 반 1.8 + 갓길). 옆에 한 차로가 더 있으면 약 6m 이상
+
+
+class ExitSlow:
+  """맨 오른쪽 차로에서 오른쪽 분기·나들목을 앞두면 속도 상한을 80까지 천천히 낮춘다. 상한이 없으면 250."""
+  def __init__(self):
+    self.reset()
+
+  def reset(self):
+    self.dist, self.cap, self.used_up = None, None, False
+    self.last_t = self.away_t = self.gone_t = 0.0
+
+  def update(self, dist, v_kph, edge_m, left_lamp, blocked, dt, valid=True):
+    """edge_m: 차 가운데~오른쪽 도로 끝(m, 모르면 None). left_lamp: 왼쪽 깜빡이(본선에 남겠다는 뜻). blocked: 진욱님이 밀어냄.
+    valid: 고속도로·자동차전용도로의 오른쪽 분기 안내 중인지."""
+    dt = max(0.0, min(0.5, dt))
+    # 안내가 끊기거나 거리가 튄 것이 잠깐이면 무시(분기 바로 앞에서 다시 속도를 내지 않게)
+    if valid and self.cap is not None and self.dist is not None and self.dist + 100.0 < dist < 600.0:
+      self.dist = dist                # 줄이는 중 남은 거리가 고쳐진 것(다음 분기는 보통 더 멂): 상한 유지
+    if not valid or dist <= 0 or (self.dist is not None and dist > self.dist + 100.0):
+      self.gone_t += dt
+      if self.gone_t < (0.3 if valid and dist > 0 else 1.0):
+        return 250.0 if self.cap is None else self.cap
+      self.reset()
+      if not valid or dist <= 0:
+        return 250.0
+    self.gone_t = 0.0
+    self.dist = dist
+    if blocked:
+      self.used_up = True             # 이 분기에서는 다시 안 함
+    self.last_t = min(1.0, self.last_t + dt) if edge_m is not None and 0.5 < edge_m < SLOW_EDGE_M else max(0.0, self.last_t - dt)
+    self.away_t = self.away_t + dt if (edge_m or 0.0) > 9.5 and dist > 450.0 else 0.0   # 오른쪽에 두 차로 이상: 가운데 차로로 나온 것(가까우면 나가는 차로가 열린 것)
+    if left_lamp or self.away_t >= 1.0:
+      self.last_t = 0.0
+    if left_lamp or self.used_up or dist > SLOW_MAX_M or self.away_t >= 1.0:
+      self.cap = None
+      return 250.0
+    if self.cap is None:
+      if self.last_t < 0.99:          # 맨 오른쪽 차로가 1초 이어질 때만 시작(가운데·1차로에서 80으로 달리지 않게)
+        return 250.0
+      self.cap = max(SLOW_KPH, v_kph) + 5.0
+    left = max(0.0, dist - SLOW_DONE_M)
+    want = 3.6 * ((SLOW_KPH / 3.6) ** 2 + 2.0 * SLOW_DECEL * left) ** 0.5
+    if want >= self.cap:
+      self.cap = want                 # 아직 줄일 때가 아님
+    else:
+      # 내 속도보다 한참 위에 있던 상한은 바로 내려오고, 그다음부터는 정한 세기로만
+      self.cap = max(want, min(self.cap, max(SLOW_KPH, v_kph) + 5.0) - SLOW_DECEL * 3.6 * dt)
+    return self.cap
+
+
 def noo_wait(desire_log, side):
   """desireLog에서 NOO가 그쪽('L'/'R')으로 옮기려다 멈춘 이유. 옆 차 때문이면 'SIDE'·'BSD'·'FRONT', 옮길 수 있으면 'READY', 그 밖은 ''."""
   try:

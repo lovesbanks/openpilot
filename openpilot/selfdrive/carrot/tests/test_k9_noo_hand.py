@@ -271,6 +271,7 @@ def _full(monkeypatch, torque_after=None, frames=99, atc="fork right prepare"):
   from openpilot.cereal import log
   S, D = log.LaneChangeState, log.LaneChangeDirection
   h = DesireHelper()
+  h.k9ExitOnly = False
   h._update_params_periodic = lambda: None
   h._process_sides = lambda *a: None
   h._check_desire_state = lambda *a: None

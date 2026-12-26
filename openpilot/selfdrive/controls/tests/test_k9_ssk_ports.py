@@ -97,7 +97,7 @@ def test_early_overtake_trigger():
   assert _run(on, _x(), 0.7) is None
   assert _run(on, _x(), 0.2) == 'laneLeft' and on.ret['phase'] == 'going'   # 0.8초
   for kw in (dict(lead_vlead=95 * KPH), dict(lead_radar=False), dict(lead_track=-1), dict(v_ego=70 * KPH),                   # 15km/h 차이: 미리 추월은 20부터
-             dict(lead_drel=150.0), dict(lead_drel=20.0),
+             dict(lead_drel=160.0), dict(lead_drel=20.0),
              dict(lead_alead=-2.5),                       # 앞차가 급감속 중
              dict(left_ok=False),
              dict(left_lead_status=True, left_lead_drel=60.0, left_lead_vlead=88 * KPH),   # 왼쪽도 느림

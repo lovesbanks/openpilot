@@ -32,7 +32,7 @@ class AvoidConfig:
   fast_margin: float = 0.0          # 앞차가 기준 속도보다 이만큼 이상 느리면(켜면 20km/h)
   fast_confirm_s: float = 0.8       # 이 시간 이어지면 8초를 기다리지 않고 요청
   fast_dist_min: float = 25.0       # 앞차 거리 범위
-  fast_dist_max: float = 130.0
+  fast_dist_max: float = 150.0      # 12-27 진욱님 "앞차 앞에서 급브레이크 밟지 말고 미리 추월 신호": 130 → 150
   fast_alead_min: float = -1.5      # 앞차가 이보다 세게 감속 중이면(사고·정체 끝) 하지 않음
   left_gain_min: float = 10 * KPH   # 왼쪽 차선 앞차가 현재 앞차보다 이만큼 이상 빠르지 않으면 추월 안 함(차로 전체 정체)
   left_look_m: float = 120.0        # 왼쪽 차선 앞차를 볼 거리
@@ -44,13 +44,13 @@ class AvoidConfig:
   cooldown_s: float = 60.0          # 차선 변경 뒤 이 시간 동안 새 요청 안 함
   lead_prob_min: float = 0.5        # 앞차 인식 신뢰도
   # 복귀
-  return_pass_margin_m: float = 50.0  # 추월한 차보다 이만큼 앞서면 복귀(12-19 진욱님: 50m)
+  return_pass_margin_m: float = 70.0  # 추월한 차보다 이만큼 앞서면 복귀(12-19 진욱님: 50m, 12-27 "넉넉히 추월해서 거리 벌리고 들어가": 70m)
   return_timeout_s: float = 180.0     # 이 시간 안에 복귀 못 하면 포기(여러 대 연속 추월 고려, 12-19 진욱님: 3분)
   return_touch_s: float = 1.0         # K9(12-22): 핸들·브레이크 조작이 이만큼 이어져야 복귀 포기(로그: 고속도로에서 잡힌 134번 중 108번이 1초 이하로 스친 것)
   # K9(12-25 진욱님 "50~70m 멀어지면 바로 복귀"): 돌아갈 때는 점선을 3초만 확인. 전에는 8초라 실선을 잠깐 지나면 120m 넘게 가서야 돌아옴
   # (로그 00000207). 8초는 터널 안에서 실선이 점선으로 잘못 읽힌 일 때문인데, 터널 표시가 켜져 있으면 복귀 자체를 쉼
   return_dashed_s: float = 3.0
-  return_tries: int = 3               # 복귀 요청이 옆 차 등으로 막혔을 때 다시 해 보는 횟수(처음 포함)
+  return_tries: int = 10              # 복귀 요청이 옆 차 등으로 막혔을 때 다시 해 보는 횟수(처음 포함)
   return_retry_s: float = 10.0        # 다시 해 보기까지 쉬는 시간
   return_look_m: float = 80.0         # 복귀할 차로 앞쪽 이 거리 안에 느린 차가 또 있으면 복귀하지 않고 계속 추월
   return_slow_margin: float = 5 * KPH  # 그 차가 우리보다 이만큼 이상 느리면 '또 추월할 차'
@@ -63,6 +63,8 @@ class AvoidConfig:
   # K9(12-23 진욱님): 왼쪽 깜빡이를 켜면 상황을 보고 추월(알림을 기다리지 않음). 복귀는 스스로
   lever: bool = False
   lever_always: bool = False          # K9(12-25 진욱님 "고속도로에서는 무조건 깜빡이 켜면 추월"): 느린 앞차가 없어도 왼쪽 깜빡이면 옮김
+  plain_return_s: float = 14.0        # 그런 이동은 이만큼 달린 뒤
+  always_return: bool = False         # K9(12-27 진욱님 "왼쪽 깜빡이 켜면 무조건 추월 신호로, 자동복귀도"): 지나갈 차가 없던 이동도 복귀를 살핌
   stay_mid: bool = False              # K9(12-25 진욱님 "3차로에서 2차로로 추월했으면 2차로로 쭉"): 맨 왼쪽 차로가 아니면 복귀 안 함
   stay_mid_s: float = 2.0
   lever_margin: float = 5 * KPH       # 앞차가 설정 속도보다 이만큼 이상 느려야 '추월'(아니면 그냥 켠 깜빡이로 봄)
@@ -109,6 +111,8 @@ class AvoidInput:
   pass_lane: bool = True           # 지금 맨 왼쪽(추월) 차로에 있음. cfg.stay_mid일 때만 씀
   lever_ok: bool = False           # K9(12-25): 왼쪽 깜빡이를 직접 켰을 때 쓰는 옆 차로 확인(나보다 빠른 앞쪽 차는 40m가 아니라 1.2초 거리면 됨)
   lever_left: bool = False         # 진욱님이 왼쪽 깜빡이를 켬(비상등 제외). cfg.lever일 때만 씀
+  local_road: bool = False         # K9(12-27): 고속도로가 아닌 80 이상 도로. 신호에 선 차가 많아 '멈춘 차' 판단은 안 함
+  cross_near: bool = False         # 그런 도로에서 교차로가 가까움: 추월을 권하지 않음(깜빡이는 받음)
   tunnel: bool = False             # 터널 안: 새 추월·복귀·추월 취소를 쉼(정지 차량 회피는 그대로)
 
 
@@ -169,6 +173,8 @@ class LeadAvoidJudge:
       if self.ret['phase'] in ('passing', 'returning'):   # 복귀를 요청해 둔 동안에도 시간·거리·손 조작을 이어서 셈
         self.ret['t'] += 0.0 if x.tunnel else x.dt      # 터널에서 기다린 시간은 세지 않음
         self.ret['gap'] -= (x.v_ego - self.ret['vlead']) * x.dt
+        if self.ret.get('plain'):       # 지나갈 차가 없던 이동: 거리 대신 시간으로. 옆·뒤차, 느린 앞차 확인은 그대로
+          self.ret['gap'] = 0.0 if self.ret['t'] < c.plain_return_s else -c.return_pass_margin_m - 1.0
         self.ret['wait'] = max(0.0, self.ret.get('wait', 0.0) - x.dt)
         # K9(12-22): 한순간 스친 손·브레이크로 복귀를 잊지 않음. 1초 넘게 이어지면 진욱님이 직접 운전하는 것으로 보고 포기
         self.ret['touch'] = self.ret.get('touch', 0.0) + x.dt if x.driver_override else 0.0
@@ -189,7 +195,7 @@ class LeadAvoidJudge:
       self.cooldown = c.cooldown_s
       other_way = self.ret is not None and x.lane_change_dir not in ('', self.ret['dir'])
       if self.ret is not None and self.ret.get('phase') == 'going':
-        if other_way or x.lane_change_cancelled or self.ret.get('plain'):
+        if other_way or x.lane_change_cancelled or (self.ret.get('plain') and not c.always_return):
           self.ret = None     # 반대쪽으로 옮겼거나 진욱님이 추월을 물린 것, 지나갈 차 없이 깜빡이로 옮긴 것: 복귀도 하지 않음
         else:
           self.ret.update(phase='passing', t=0.0, wait=0.0, moved=False)
@@ -223,7 +229,9 @@ class LeadAvoidJudge:
 
     # 앞차 상태 누적
     lead = x.lead_status and x.lead_prob >= c.lead_prob_min and x.lead_drel > 0
-    stopped = lead and x.lead_vlead < c.stop_vlead
+    stopped = lead and x.lead_vlead < c.stop_vlead and not x.local_road
+    if x.local_road and lead and x.lead_vlead < c.stop_vlead:
+      lead = False
     # K9(12-19): 기준 속도는 설정 속도와 제한속도 중 낮은 쪽. 제한속도를 넘겨야 하는 추월은 하지 않는다.
     v_ref = x.v_cruise
     if x.road_limit_kph > 0:
@@ -245,7 +253,7 @@ class LeadAvoidJudge:
       back = 'laneRight' if self.ret['dir'] == 'laneLeft' else 'laneLeft'
       back_ok = (x.right_ok and self.rdash_t >= c.return_dashed_s) if back == 'laneRight' else left_ok
       closing = x.v_ego - self.ret['vlead']
-      self.ret['stall'] = self.ret.get('stall', 0.0) + x.dt if closing < c.stall_closing else 0.0
+      self.ret['stall'] = self.ret.get('stall', 0.0) + x.dt if closing < c.stall_closing and not self.ret.get('plain') else 0.0
       # K9(12-22): 오른쪽 출구 2km 안이면 '계속 추월'하지 않음(새 추월을 막는 거리와 같음)
       exit_near = x.exit_right and x.dist_to_turn_m < c.turn_block_m
       if back == 'laneRight':
@@ -305,8 +313,8 @@ class LeadAvoidJudge:
       self.reason = self.reason or 'busy'
       return None
 
-    if x.tunnel:
-      self.reason = 'tunnel'
+    if x.tunnel or x.cross_near:
+      self.reason = 'tunnel' if x.tunnel else 'cross'
       return None
     if self.slow_t >= c.slow_confirm_s or self.fast_t >= c.fast_confirm_s:
       if not left_ok:  # 추월은 왼쪽으로만

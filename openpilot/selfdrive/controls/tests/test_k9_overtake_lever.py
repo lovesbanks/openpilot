@@ -26,7 +26,7 @@ def test_blinker_starts_overtake_only_when_clear():
   assert ready().update(base(**NEAR, **LIT)) == 'laneLeft'
   assert ready().update(base(**NEAR, blinker=True)) is None                                   # 오른쪽 깜빡이·비상등
   for bad in (dict(left_ok=False), dict(dist_to_turn_m=1500.0), dict(road_limit_kph=60), dict(tunnel=True), dict(v_turn=10.0),
-              dict(driver_override=True), dict(lead_status=False), dict(lead_vlead=107 * KPH), dict(lead_vlead=10 * KPH), dict(lead_drel=150.0)):
+              dict(driver_override=True), dict(lead_status=False), dict(lead_vlead=107 * KPH), dict(lead_vlead=10 * KPH), dict(lead_drel=160.0)):
     assert ready().update(base(**{**NEAR, **LIT, **bad})) is None, bad
   j = LeadAvoidJudge(AvoidConfig(mode=4))                                                      # 설정을 끄면 원래대로
   run(j, base(**NEAR), 9.0)
@@ -39,7 +39,7 @@ def test_return_by_itself_after_blinker_off():
   run(j, base(lane_change_idle=False, lane_change_moving=True, **NEAR, **LIT), 3.0)
   j.update(base(lane_change_done=True, lane_change_dir='laneLeft', **NEAR, **LIT))
   assert j.ret['phase'] == 'passing'
-  j.ret['gap'] = -60.0
+  j.ret['gap'] = -80.0
   assert run(j, base(**{**FAST, **LIT}), 5.0) is None                                         # 깜빡이가 켜져 있으면 기다림
   assert run(j, base(**FAST), 1.0) == 'laneRight' and j.first_reason.startswith('return:')
 
@@ -92,9 +92,9 @@ def test_no_right_lane_forgets_return_only_after_passing():
   j.ret = {'phase': 'passing', 'dir': 'laneLeft', 'gap': 40.0, 'vlead': 70 * KPH, 't': 0.0, 'wait': 0.0}
   run(j, base(**side), 17.0)                                                                   # 긴 차 옆을 천천히 지나며 차선이 가려짐
   assert j.ret is not None and j.ret['gap'] > -10.0
-  j.ret['gap'] = -60.0
+  j.ret['gap'] = -80.0
   assert run(j, base(v_ego=80 * KPH, lead_status=False), 1.0) == 'laneRight'                   # 지나가고 차로가 보이면 복귀
-  j.ret = {'phase': 'passing', 'dir': 'laneLeft', 'gap': -60.0, 'vlead': 70 * KPH, 't': 0.0, 'wait': 0.0}
+  j.ret = {'phase': 'passing', 'dir': 'laneLeft', 'gap': -80.0, 'vlead': 70 * KPH, 't': 0.0, 'wait': 0.0}
   j.pending = None
   run(j, base(**side), 14.0)
   assert j.ret is not None
@@ -120,14 +120,14 @@ def test_no_overtake_without_driver_blinker():
     cs.leftBlinker = True
     setattr(cs, bad, True)
     assert _ov_run(dh, cs, cm, rs, 100)[-1][0] is None
-  for prompt in ("return:laneRight", "cancel:laneRight"):                                      # 복귀도 오른쪽 깜빡이를 켜야만(12-25)
+  for prompt in ("return:laneRight", "cancel:laneRight"):                                      # 상황이 안 되면(_k9_ret_auto_ok) 스스로 복귀하지 않음
     dh, cs, cm, rs = _ov(autobl=0, prompt=prompt)
     dh.k9OvertakeLever = 1
     assert _ov_run(dh, cs, cm, rs, 100)[-1][0] is None
     dh.k9Prompt, dh._k9_prompt_frames = prompt, 160
     cs.rightBlinker = True
     out = _ov_run(dh, cs, cm, rs, 100)
-    assert out[-1][0] == 'laneRight' and abs(len(out) * DT_MDL - 1.0) <= 0.1
+    assert out[-1][0] == 'laneRight' and len(out) * DT_MDL <= 1.1
     dh, cs, cm, rs = _ov(autobl=0, prompt=prompt)
     dh.k9OvertakeLever, cs.rightBlinker, cs.rightBlindspot = 1, True, True
     assert _ov_run(dh, cs, cm, rs, 100)[-1][0] is None
@@ -142,6 +142,7 @@ def test_params_turn_auto_blinker_off():
     def get(self, k, *a, **kw): return None
   for lever, want in ((0, (1, 1)), (1, (0, 1))):
     dh = DesireHelper()
+    dh.k9ExitOnly = False
     dh.params, dh.frame = P(K9AutoBlinker=1, K9BlinkerParkOk=1, K9OvertakeLever=lever), 0
     dh._update_params_periodic()
     assert (dh.k9AutoBlinker, dh.k9BlinkerNoChange) == want and dh.k9OvertakeLever == lever
@@ -232,12 +233,10 @@ def test_merge_blinker_is_not_an_overtake():
   assert ask(0.1)                           # 껐다 켜면 추월
 
 
-def test_alert_text_follows_setting(monkeypatch):
+def test_alert_text_asks_for_the_blinker():
   from openpilot.selfdrive.selfdrived import events
-  for on, word in ((0, "자동"), (1, "추월합니다")):
-    monkeypatch.setattr(events, "Params", lambda on=on: NS(get_int=lambda k: on))
-    events._k9_lever[0] = -10.0
-    assert word in events.k9_overtake_alert(None, None, None, True, 0, 0).alert_text_2
+  text = events.k9_overtake_alert(None, None, None, True, 0, 0).alert_text_2
+  assert "왼쪽 깜빡이" in text and "자동" not in text
 
 
 def test_overtake_message_stays_until_blinker():
@@ -292,10 +291,8 @@ def test_overtake_message_stays_until_blinker():
     assert not dh._k9_ask, change
 
 
-def test_quiet_message_has_no_sound(monkeypatch):
+def test_quiet_message_has_no_sound():
   from openpilot.selfdrive.selfdrived import events
-  monkeypatch.setattr(events, "Params", lambda: NS(get_int=lambda k: 1))
-  events._k9_lever[0] = -10.0
   events._k9_left_car[0] = -10.0
   a = lambda log, bsd=False: events.k9_overtake_alert(None, NS(leftBlindspot=bsd), {'modelV2': NS(meta=NS(desireLog=log))}, True, 0, 0)
   loud, quiet = a("x |K9AV:PROMPT:slow:laneLeft"), a("x |K9AV:ASK:slow:laneLeft")

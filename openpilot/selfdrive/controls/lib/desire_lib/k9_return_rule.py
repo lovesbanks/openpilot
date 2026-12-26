@@ -47,3 +47,22 @@ class ReturnFront:
     if self.t >= HOLD_S - 1e-6:
       self.want = s
     return self.want is not False or s
+
+
+# ---- 스스로 복귀할 때만(12-27 교차검증): 옮길 차로에 선 차·아주 느린 차 ----
+AUTO_TTC_S = 8.0            # 이 시간 안에 닿을 차가 있으면 들어가지 않음(옮기는 데 약 4초)
+AUTO_LOOK_M = 180.0
+AUTO_BAND = (2.0, 5.2)      # 옆 차로 폭 안(내 차로 가운데에서 오른쪽으로 m). 가드레일·표지판은 대개 이보다 바깥
+AUTO_SEEN_S = 0.15
+
+
+class SlowRight:
+  """rights: (거리, 상대 속도, 내 차로 가운데에서 오른쪽으로 떨어진 거리). 막아야 하면 True."""
+  def __init__(self):
+    self.t = self.hold = 0.0
+
+  def update(self, dt, rights):
+    hit = any(5.0 < d < AUTO_LOOK_M and v < -1.0 and d / -v < AUTO_TTC_S and AUTO_BAND[0] <= y <= AUTO_BAND[1] for d, v, y in rights)
+    self.t = min(1.0, self.t + dt) if hit else max(0.0, self.t - dt)
+    self.hold = 1.5 if self.t >= AUTO_SEEN_S - 1e-6 else max(0.0, self.hold - dt)
+    return self.hold > 0.0

@@ -4,6 +4,7 @@
 이 파일은 판단만 한다. 실제 차선변경은 desire_helper의 기존 원격 차선변경 요청 경로(안전 확인 포함)가 한다. 당근 원본이 2026-12-07~12-11에 갖고 있던 'ATC pre-lane move'(AtcPreLaneChange)와 같은 조건 순서다.
 K9(구형 CAN)는 원본이 요구하는 뒤쪽 거리 신호(tbtRearInputsAvailable)와 차선 종류 시각(laneLineInfoMonoTime)이 없어
 원본 조건으로는 절대 시작되지 않는다. 그래서 K9에서 쓸 수 있는 신호(후측방 경고, 앞 레이더, 카메라 차선)만으로 판단해 본다."""
+import math
 
 MAX_DIST_M = 5000.0   # K9(12-21 진욱님): 2km→5km. 진욱님은 분기 4.4~5.6km 전에 옮김(로그). 한 번에 한 차로, 맨 끝 차로면 멈춤
 HAND_TOWARD_S = 1.0   # 분기 쪽으로 미는 손 힘이 이만큼 이어지면 1초 확인도 줄여(0.3초) 바로 시작(안전 확인은 그대로). 교차검증: 0.5초는 커브 보조 힘과 헷갈림
@@ -201,6 +202,48 @@ NEW_LANE_FREE_M, NEW_LANE_FREE_S = 350.0, 25.0   # 분기가 350m 또는 25초 �
 NEW_LANE_V_MAX = 70.0 / 3.6  # 빠른 길에서는 예전 그대로(교차검증: 두 차로 옮겨야 하는 출구를 놓칠 수 있음)
 PUSH_CAR_Y_M, PUSH_CAR_D, PUSH_CAR_S = 3.0, (-3.0, 15.0), 4.0   # 반대쪽 차가 이렇게 붙어 있었으면 핸들 힘은 '피하기'
 NO_LANE_M = 1.7              # 내 차선 바깥으로 도로 끝까지 이보다 좁으면 차로 없음
+
+
+class TwoExit:
+  """K9(12-26 진욱님 "맨 오른쪽 차선하고 그다음 차선이 다 가면 굳이 옮기지 말고 그 차선으로", 로그 0000020d 3850초):
+  분기로 가는 오른쪽 차로가 둘인데, 맨 끝 차로로 가던 중 오른쪽에 차로가 하나 더 열린 경우 = 지금 차로가 끝에서 두 번째라 그대로 가도 됨.
+  카메라가 '지금 몇 차로'를 몰라도 이 순서로 안다. 두 차로 사이는 점선(raw 0). 본선과 출구 사이는 안쪽 점선 + 바깥 실선이라 실선(1)으로 들어와
+  구별된다(로그 0000020d 2494·2897·3045초). 나중에라도 오른쪽 선이 실선이 되면 풀려서 원래대로 출구로 들어감."""
+  NONE_M, ONE_M = 2.4, 5.2                       # 오른쪽 차선~도로 끝: 이보다 좁으면 차로 없음 / 이 안이면 차로 하나
+  NONE_S, OPEN_S, SOLID_S, GONE_S = 1.5, 2.5, 0.3, 1.0
+  WAIT_S, LOCK_S, HURRY_S = 2.0, 1.0, 5.5        # 선 종류는 1초쯤 늦게 옴: 열린 뒤 기다리는 시간 / 점선이 이만큼 이어지면 굳힘 / 분기까지 이보다 가까우면 안 기다림
+
+  def __init__(self):
+    self.none_t = self.open_t = self.solid_t = self.gone_t = self.dash_t = self.wide_t = 0.0
+    self.on = self.wait = False
+
+  @property
+  def ready(self):
+    return self.on or self.none_t > 0.0
+
+  def update(self, dt, oks, n, own, room, raw, moving, left_s=99.0):
+    if moving or not own or n < 3 or not {n - 1, n} <= set(oks) or not math.isfinite(room):
+      self.__init__()
+      return False
+    self.solid_t = 0.0 if raw == 0 else self.solid_t + dt
+    self.wide_t = self.wide_t + dt if room > self.ONE_M else 0.0     # 오른쪽에 차로가 둘 이상 = 끝에서 두 번째가 아님
+    if room < self.NONE_M:
+      if self.gone_t > 0.3:
+        self.open_t = 0.0
+      self.none_t += dt
+      self.gone_t += dt
+    else:
+      self.gone_t = 0.0
+      self.open_t += dt
+      if not self.on and room <= self.ONE_M and raw == 0 and self.none_t >= self.NONE_S and self.open_t <= self.OPEN_S:
+        self.on = True
+      elif not self.on and self.open_t > self.OPEN_S:
+        self.none_t = 0.0
+    self.dash_t = self.dash_t + dt if self.on and raw == 0 else (self.dash_t if self.dash_t >= self.LOCK_S else 0.0)
+    if self.wide_t >= 0.3 or self.gone_t >= self.GONE_S or (self.solid_t >= self.SOLID_S and self.dash_t < self.LOCK_S):
+      self.on, self.dash_t = False, 0.0
+    self.wait = bool(not self.on and self.none_t >= self.NONE_S and 0.0 < self.open_t < self.WAIT_S and left_s > self.HURRY_S)
+    return self.on
 
 
 class NewLane:

@@ -86,6 +86,7 @@ def _helper(color_mode, monkeypatch, gap=True):
     now[0] += DT
     if k % 4 == 0:
       d.k9_color.feed(_packet(), now[0])
+    d.k9_left_mark.update(DT, dh.k9_marking.current(d.k9_color.marks, 'left', int(now[0] * 1e9))[1])      # 차에서는 update()가 부름
     d._k9_lead_avoid(cs, cm, rs, True, False)
     r = d._k9_avoid_auto(cs, cm, rs, True)
     out["go"] += d._k9_color_go > 0
@@ -102,7 +103,8 @@ def test_records_only_and_never_acts(monkeypatch):
   assert on["go"] >= 30 and off["go"] == 0              # 기록에는 '여기서 추월했을 것'이 남음
   assert _helper(1, monkeypatch, gap=False)["go"] == 0  # 옮길 차로 앞 간격이 모자라면 기록하지 않음
   for o in (on, off):                                   # 켜든 끄든 요청·알림·깜빡이는 없음
-    assert o["remote"] == o["prompt"] == o["pre"] == 0
+    assert o["remote"] == 0 or o["pre"] > 0
+    assert o["prompt"] > 0                              # 12-27 진욱님: 왼쪽 선이 흰색인 80 국도에서도 추월을 권함(옮기는 것은 깜빡이를 켤 때만)
 
 
 def test_state_does_not_carry_over(monkeypatch):

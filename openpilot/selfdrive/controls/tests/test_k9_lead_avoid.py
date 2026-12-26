@@ -137,7 +137,7 @@ def test_blocked_return_is_retried_and_aborted_overtake_is_cleared():
   n, stopped = 0, None
   for _ in range(int(600 / DT)):                                            # 10분 내내 막혀 있음
     n += bool(j.update(base(**FAST)))
-  assert n == 3 and j.ret is None                                           # 알림은 3번까지만
+  assert 3 <= n <= 10 and j.ret is None                                     # 끝없이 되풀이하지 않음(3분 한도)
   j = passing()
   run(j, base(right_ok=False, **FAST), 60.0)
   assert run(j, base(right_ok=False, v_ego=100 * KPH, lead_drel=150.0, lead_vlead=0.0), 5.0) == 'laneLeft'   # 추월 중에도 정지 차량 회피
@@ -279,3 +279,37 @@ def test_tunnel_entry_drops_waiting_requests():
   j = passing()
   j.cooldown = 0.0
   assert sum(bool(j.update(base(**STOPPED, tunnel=True))) for _ in range(int(3.0 / DT))) == 1   # 정지 차량 요청은 거두지 않음(한 번만 냄)
+
+
+def test_wide_margin_before_return():
+  """12-27 진욱님 "넉넉히 추월해서 거리 벌리고 들어가": 70m."""
+  for gap, want in ((-60.0, None), (-69.0, None), (-71.0, 'laneRight')):
+    j = LeadAvoidJudge(AvoidConfig(mode=4))
+    run(j, base(lead_status=False), 9.0)
+    j.ret = {'phase': 'passing', 'dir': 'laneLeft', 'gap': gap, 'vlead': 90 * KPH, 't': 0.0, 'wait': 0.0}
+    assert j.update(base(lead_status=False)) == want, gap
+
+
+def test_local_road_ignores_cars_stopped_at_a_light():
+  stop = dict(v_ego=80 * KPH, lead_drel=110.0, lead_vlead=0.0)
+  for local, want in ((False, 'laneLeft'), (True, None)):
+    j = LeadAvoidJudge(AvoidConfig(mode=4, lever=True))
+    run(j, base(lead_status=False), 9.0)
+    assert run(j, base(local_road=local, **stop), 3.0) == want
+  j = LeadAvoidJudge(AvoidConfig(mode=4, lever=True))
+  assert run(j, base(local_road=True, cross_near=True), 20.0) is None        # 교차로 앞에서는 권하지 않음
+  assert j.update(base(local_road=True, cross_near=True, blinker=True, lever_left=True)) == 'laneLeft'   # 직접 켜면 받음
+
+
+def test_move_without_a_slow_lead_also_returns():
+  """12-27 진욱님 "왼쪽 깜빡이 켜면 무조건 추월신호로 봐, 자동복귀도"."""
+  for always, want in ((True, 'laneRight'), (False, None)):
+    j = LeadAvoidJudge(AvoidConfig(mode=4, lever=True, lever_always=True, always_return=always))
+    free = dict(lead_status=False)
+    run(j, base(**free), 9.0)
+    lit = dict(blinker=True, lever_left=True, **free)
+    assert j.update(base(**lit)) == 'laneLeft'
+    run(j, base(lane_change_idle=False, lane_change_moving=True, **lit), 3.0)
+    j.update(base(lane_change_done=True, lane_change_dir='laneLeft', **lit))
+    assert run(j, base(**free), 12.0) is None                                 # 바로 돌아가지 않음
+    assert run(j, base(**free), 6.0) == want

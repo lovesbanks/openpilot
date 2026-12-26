@@ -89,3 +89,20 @@ def test_blip_does_not_erase_a_remembered_car():
   for _ in range(int(3 / DT)):
     p.update(DT, v, [])
   assert p.return_block(v)
+
+
+def test_automatic_return_sees_stopped_cars_far_ahead():
+  """교차검증(12-27): 오른쪽 차로 120m 앞 멈춘 차 쪽으로 스스로 들어가던 것."""
+  from openpilot.selfdrive.controls.lib.desire_lib.k9_return_rule import SlowRight
+  def go(sec, *objs):
+    s = SlowRight()
+    return [s.update(0.05, objs) for _ in range(int(sec / 0.05))][-1]
+  assert go(1.0, (120.0, -27.8, 3.5)) and go(1.0, (120.0, -22.8, 3.0))
+  assert not go(1.0, (120.0, -27.8, 7.5))        # 길 밖 가드레일·표지판
+  assert not go(1.0, (120.0, -27.8, 0.3))        # 내 차로
+  assert not go(1.0, (120.0, -5.0, 3.5))         # 조금 느린 차는 '그 차까지 추월' 규칙이 봄
+  assert not go(0.1, (120.0, -27.8, 3.5))       # 한순간 헛것
+  s = SlowRight()
+  for _ in range(10):
+    s.update(0.05, [(120.0, -27.8, 3.5)])
+  assert s.update(0.05, [])                      # 잠깐 놓쳐도 1.5초 이어 감

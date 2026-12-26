@@ -14,6 +14,7 @@ def drive(monkeypatch):
   monkeypatch.setattr('openpilot.selfdrive.controls.lib.desire_helper.CommandReader', lambda *a, **kw: NS(read=lambda **kw: None))
   monkeypatch.setattr('openpilot.selfdrive.controls.lib.desire_helper.read_json', lambda *a: {})
   helper = DesireHelper()
+  helper.k9ExitOnly = False         # K9(12-26): 원래 경로 차로 변경 엔진 시험(차에서는 True: test_k9_exit_only.py)
   helper._update_params_periodic = lambda: None
   helper._check_desire_state = lambda *args: None
   cs = car.CarState.new_message(
