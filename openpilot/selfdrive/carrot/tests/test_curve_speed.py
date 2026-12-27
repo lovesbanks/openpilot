@@ -177,3 +177,22 @@ def test_model_loss_resets_exit_confirmation():
     state.update(CurveSpeed(100.), t)
   assert state.update(None, .2) == 30.
   assert state.update(CurveSpeed(100.), .25) == 30.
+
+
+def test_k9_lift_raises_only_inside_window_and_is_capped():
+  path = model(15.0, 0.01, 40.0)
+  base = curve_speed(path, 15.0)
+  lifted = curve_speed(path, 15.0, lift=((40.0, 1000.0, 5.0),))
+  assert lifted.curve_kph == pytest.approx(math.sqrt(2.15 / 0.01) * 3.6)       # 상한 2.15
+  assert lifted.curve_kph > base.curve_kph
+  assert curve_speed(path, 15.0, lift=((0.0, 30.0, 5.0),)) == base             # 다른 자리에는 영향 없음
+  far = curve_speed(model(15.0, 0.02, 60.0), 15.0)
+  assert curve_speed(model(15.0, 0.02, 60.0), 15.0, lift=((0.0, 50.0, 5.0),)) == far                       # 뒤에 이어진 더 급한 커브는 그대로
+  assert curve_speed(path, 15.0, lift=((40.0, 1000.0, 1.0),)) == base          # 낮추지는 않음
+
+
+def test_k9_lift_ignores_opposite_direction():
+  path = model(15.0, 0.01, 40.0)
+  assert curve_speed(path, 15.0, lift=((0.0, 1000.0, -2.1),)) == curve_speed(path, 15.0)
+  left = model(15.0, -0.01, 40.0)
+  assert curve_speed(left, 15.0, lift=((0.0, 1000.0, -2.1),)).curve_kph > curve_speed(left, 15.0).curve_kph

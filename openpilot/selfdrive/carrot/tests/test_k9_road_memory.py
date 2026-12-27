@@ -366,3 +366,228 @@ def test_bump_not_learned():
     bump(m, 30.0, 0.9)
   assert m.p["B"][0][3] >= 20.0
 
+
+
+# ---- 예습(12-27) ----
+def _seed(kph=48.0):
+  """커브가 1000m에 있는 길을 직접 돌아 만든 예습."""
+  m = RoadMemory(seed={})
+  drive(m, 0, 1300, kph / 3.6, k=curve, cruise=False)
+  assert len(m.p["C"]) == 1
+  return {"C": [list(m.p["C"][0])]}
+
+
+def test_seed_slows_first_visit_and_is_not_saved():
+  m = RoadMemory(seed=_seed())
+  out = drive(m, 0, 1300, 20.0, k=curve)
+  assert min(c for s, c, w in out if 1000 < s < 1090) <= 49.0
+  assert all(c == NONE for s, c, w in out if s < 600) and out[-1][1] == NONE
+  assert not m.p["C"] and not m.save_due()
+  other = drive(RoadMemory(seed=_seed()), 0, 1300, 20.0, k=curve, hdg=180.0)
+  assert all(c == NONE for _, c, _ in other)                      # 반대 방향은 쓰지 않음
+  assert all(c == NONE for _, c, _ in drive(RoadMemory(seed=_seed()), 0, 1300, 20.0, k=curve, highway=True))
+  assert all(c == NONE for _, c, _ in drive(RoadMemory(seed=_seed()), 0, 1300, 20.0, k=curve, m_curve=0))
+
+
+def test_own_memory_beats_seed_and_is_not_averaged():
+  m = RoadMemory(seed=_seed(48.0))
+  drive(m, 0, 1300, 16.0, k=curve, cruise=False)                   # 진욱님이 57.6으로 돎
+  assert len(m.p["C"]) == 1 and abs(m.p["C"][0][3] - 57.6) < 1.0   # 예습과 섞지 않음
+  out = drive(RoadMemory(m.dumps(), seed=_seed(48.0)), 0, 1300, 20.0, k=curve)
+  assert min(c for _, c, _ in out) > 55.0                          # 더 낮은 예습이 이기지 않음
+
+
+def test_seed_curve_released_when_road_is_straight():
+  out = drive(RoadMemory(seed=_seed()), 0, 1500, 20.0)
+  assert out[-1][1] == NONE and all(c == NONE for s, c, w in out if s > 1060)
+
+
+def test_seed_stop_line():
+  seed = {"S": [[LAT0 + 1000 * DEG, LON0, 0.0, 1.0, 0, 0, 0.0]]}
+  assert any(w == "S" for _, _, w in drive(RoadMemory(seed=seed), 700, 980, 14.0, light=1))
+  assert all(c == NONE for _, c, _ in drive(RoadMemory(seed=seed), 700, 980, 14.0, light=2))
+  own = RoadMemory('{"S":[[%f,%f,0,1.0,5,0,0]]}' % (LAT0 + 1010 * DEG, LON0), seed=seed)
+  drive(own, 700, 800, 14.0)
+  assert len(own.near["S"]) == 1 and own.near["S"][0] is own.p["S"][0]
+
+
+def test_often_used_curve_survives_new_road():
+  m = RoadMemory(seed={})
+  drive(m, 0, 1300, 15.0, k=curve, cruise=False)
+  for i in range(LIMITS["C"] - 1):
+    m._store("C", 36.0 + i * 0.01, 127.0, 0.0, 50.0, 0, 30.0, "", 250.0, (36.0 + i * 0.01, 127.01, 0.0, 100.0))
+  drive(m, 0, 1300, 15.0, k=curve)                                  # 크루즈로 지나기만 함
+  m._store("C", 40.0, 127.0, 0.0, 50.0, 0, 30.0, "", 250.0, (40.0, 127.01, 0.0, 100.0))
+  assert len(m.p["C"]) == LIMITS["C"] and any(abs(e[0] - LAT0) < 0.02 for e in m.p["C"])
+
+
+def test_shipped_seed_is_valid():
+  from openpilot.selfdrive.carrot.k9_road_seed import SEED
+  m = RoadMemory("")
+  assert {k: len(v) for k, v in m.seed.items()} == {k: len(v) for k, v in SEED.items()}
+  assert all(len(e) == 11 and 35.0 <= e[3] <= 75.0 and 60 <= e[6] <= 330 and e[5] == 0 for e in SEED["C"])
+  assert all(len(e) == 7 and 150 <= e[3] <= 6000 for e in SEED["T"]) and all(len(e) == 7 for e in SEED["S"])
+  assert m.dumps() == RoadMemory("", seed={}).dumps()
+
+
+def test_shipped_seed_curves_do_not_release_early():
+  """앞쪽 점에서 커브 시작까지 곧은 거리가 저장한 거리보다 길면 '다른 길'로 보고 일찍 풀림."""
+  from openpilot.selfdrive.carrot.k9_road_memory import dist_m
+  from openpilot.selfdrive.carrot.k9_road_seed import SEED
+  assert all(dist_m(e[0], e[1], e[7], e[8]) <= e[6] + 1.0 for e in SEED["C"])
+
+
+def test_often_passed_stop_line_is_kept():
+  m = RoadMemory('{"S":[[%f,%f,0,1.0,1,0,0],[36.0,127.0,0,1.0,2,0,0]]}' % (LAT0 + 1000 * DEG, LON0), seed={})
+  drive(m, 700, 980, 14.0)
+  assert max(m.p["S"], key=lambda e: e[4])[0] < 36.0 and m.dirty
+
+
+def test_seed_tunnel():
+  seed = {"T": [[LAT0 + 1000 * DEG, LON0, 0.0, 600.0, 0, 0, 0.0]]}
+  m, on = RoadMemory(seed=seed), []
+  for s in range(700, 1900, 2):
+    m.update(0.1, x(s, 20.0))
+    on.append((s, m.tunnel))
+  t = [s for s, q in on if q]
+  assert 880 < t[0] < 1000 and 1600 < t[-1] < 1800 and not m.p["T"]
+  own = RoadMemory('{"T":[[%f,%f,0,300,5,0,0]]}' % (LAT0 + 1130 * DEG, LON0), seed=seed)
+  drive(own, 850, 900, 20.0)
+  assert len(own.near["T"]) == 1 and own.near["T"][0] is own.p["T"][0]
+
+
+# ---- 발로 가르치기(12-27) ----
+LONG = lambda s: 0.006 if 1000 <= s < 1200 else 0.0
+
+
+def _slow_then_gas(m, gas_at=1090.0):
+  """60으로 와서 커브에서 48까지 줄이고, gas_at부터 악셀로 60까지 올려 나감."""
+  v = lambda s: 60 / 3.6 if s < 950 else (48 / 3.6 if s < gas_at else min(60.0, 48 + (s - gas_at) * 0.12) / 3.6)
+  return drive(m, 0, 1400, v, k=LONG, brake=lambda s: 950 < s < 1020, gas=lambda s: gas_at <= s < 1210)
+
+
+def test_teach_slow_then_speed_up_to_exit():
+  m = RoadMemory(seed={})
+  _slow_then_gas(m)
+  e = m.p["C"][0]
+  assert abs(e[3] - 48) < 1.0 and 80 < e[11] < 100 and 58 < e[12] <= 60.1 and e[13] > 1.2
+  out = drive(RoadMemory(m.dumps(), seed={}), 0, 1400, 15.0, k=LONG)
+  cap = lambda a, b: [c for s, c, w in out if a <= s < b]
+  assert max(cap(1000, 1080)) < 50.0                              # 줄인 속도까지
+  assert cap(1100, 1110)[0] < cap(1140, 1150)[0] < 60.2 and max(cap(1100, 1195)) <= 60.1   # 악셀 자리부터 올림, 나갈 때 속도까지만
+  assert out[-1][1] == NONE
+
+
+def test_teach_brake_replaces_at_once_and_gas_raises_by_ten():
+  m = RoadMemory(seed={})
+  drive(m, 0, 1300, 18.0, k=curve, cruise=False)
+  drive(m, 0, 1300, 13.0, k=curve, brake=lambda s: 990 < s < 1050)
+  assert len(m.p["C"]) == 1 and abs(m.p["C"][0][3] - 46.8) < 0.5 and m.p["C"][0][13] == 0.0
+  m.skip.clear()
+  drive(m, 0, 1300, 18.0, k=curve, gas=True)
+  assert abs(m.p["C"][0][3] - 56.8) < 0.5 and m.p["C"][0][13] > 1.2     # 한 번에 10까지
+
+
+def test_brake_for_lead_or_red_does_not_teach():
+  for kw in (dict(lead_d=lambda s: 45.0), dict(light=1)):
+    m = RoadMemory(seed={})
+    drive(m, 0, 1300, 18.0, k=curve, cruise=False)
+    drive(m, 0, 1300, 13.0, k=curve, brake=lambda s: 990 < s < 1050, m_stop=0, **kw)
+    assert m.p["C"][0][3] > 54.0, kw                                # 바로 내리지 않고 예전처럼 반만 섞음
+
+
+def test_same_curve_saved_twice_is_taught_together():
+  m = RoadMemory(seed={})
+  drive(m, 0, 1300, 15.0, k=curve, cruise=False)
+  twin = list(m.p["C"][0]); twin[0] += 60 * DEG; twin[3], twin[6] = 45.0, twin[6] - 60
+  m.p["C"].append(twin)
+  drive(m, 0, 1300, 15.0, k=curve, gas=True)
+  assert {round(e[3]) for e in m.p["C"]} == {54}
+
+
+def test_lead_or_red_brake_then_gas_teaches_nothing():
+  for kw in (dict(lead_d=lambda s: 45.0), dict(light=1)):
+    m = RoadMemory(seed={})
+    drive(m, 0, 1300, 18.0, k=curve, cruise=False)
+    drive(m, 0, 1300, 13.0, k=curve, brake=lambda s: 990 < s < 1040, gas=lambda s: s >= 1040, m_stop=0, **kw)
+    assert m.p["C"][0][3] > 54.0 and m.p["C"][0][13] == 0.0, kw
+
+
+def test_gas_taps_and_cruise_gas_never_lower():
+  m = RoadMemory(seed={})
+  drive(m, 0, 1300, 18.0, k=curve, cruise=False)
+  m.skip.clear()
+  tap = drive(m, 0, 1300, 15.0, k=curve, gas=lambda s: int(s / 1.5) % 6 == 0)
+  assert tap and m.p["C"][0][3] >= 59.0 and m.p["C"][0][13] == 0.0
+  drive(m, 0, 1300, 15.0, k=curve, gas=lambda s: s > 1050)          # 크루즈가 느려서 밟은 악셀: 예전 값 아래로 안 내림
+  assert m.p["C"][0][3] >= 59.0
+
+
+def test_lift_uses_side_force_while_on_gas_only():
+  m = RoadMemory(seed={})
+  v = lambda s: max(13.0, 22.0 - max(0.0, s - 1000) * 0.12)          # 빠르게 들어와 급히 줄이고 나서 악셀
+  drive(m, 0, 1400, v, k=LONG, brake=lambda s: 990 < s < 1090, gas=lambda s: s >= 1095, cruise=False)
+  assert m.p["C"] and abs(m.p["C"][0][13]) < 1.0                     # 들어올 때의 큰 옆 힘은 쓰지 않음
+
+
+def test_seed_value_also_limits_raise():
+  m = RoadMemory(seed={"C": [_seed(48.0)["C"][0]]})
+  drive(m, 0, 1300, 18.5, k=curve, gas=True)
+  assert abs(m.p["C"][0][3] - 58.0) < 1.0
+
+
+def test_short_gps_loss_in_curve_keeps_lift_then_expires():
+  m = RoadMemory(seed={})
+  drive(m, 0, 1300, 18.0, k=curve, gas=True)
+  m2 = RoadMemory(m.dumps(), seed={})
+  for s in range(600, 1040, 2):
+    m2.update(0.1, x(s, 18.0, k=curve(s)))
+  assert m2.lift
+  bad = x(1040, 1.0, k=0.006, lat=0.0, lon=0.0)
+  m2.update(0.1, bad)
+  assert m2.lift
+  for _ in range(25):
+    m2.update(0.1, bad)
+  assert not m2.lift and not m2.caps
+
+
+def test_lift_side_follows_curve_side():
+  for sg in (1, -1):
+    m = RoadMemory(seed={})
+    drive(m, 0, 1300, 18.0, k=curve, gas=True, k_sign=sg)
+    assert m.p["C"][0][13] * sg > 1.2
+
+
+def test_lift_only_near_taught_curve():
+  m = RoadMemory(seed={})
+  drive(m, 0, 1300, 18.0, k=curve, gas=True)
+  assert m.p["C"][0][13] > 0
+  m2, seen = RoadMemory(m.dumps(), seed={}), []
+  for s in range(600, 1300, 2):
+    m2.update(0.1, x(s, 20.0, k=curve(s)))
+    if m2.lift:
+      a, b, lat = m2.lift[0][0], m2.lift[0][1], abs(m2.lift[0][2])
+      seen.append(s)
+      assert abs(s + b - 1100) < 40 and lat <= 2.15
+  assert seen and seen[0] > 690 and seen[-1] < 1140
+  log_only = RoadMemory(m.dumps(), seed={})
+  for s in range(600, 1300, 2):
+    log_only.update(0.1, x(s, 20.0, k=curve(s), m_curve=1))
+    assert log_only.lift == []                                    # 기록만(1)일 때는 올리지 않음
+
+
+def test_old_saved_format_still_loads():
+  d = '{"C":[[35.3,126.5,0,50.0,3,0,290,35.3026,126.5,0,100]]}'
+  e = RoadMemory(d, seed={}).p["C"][0]
+  assert len(e) == 14 and e[11:] == [-1.0, 0.0, 0.0]
+
+
+def test_carrot_serv_lift_does_not_linger():
+  from types import SimpleNamespace as NS
+  from openpilot.selfdrive.carrot.carrot_serv import CarrotServ
+  s = NS(k9RoadModes=(0, 0, 0, 0, 0), k9_curve_lift=((0.0, 50.0, 2.0),))
+  CarrotServ._k9_road_memory(s, None, NS(), 0.0, False)
+  assert s.k9_curve_lift == ()                                      # 꺼져 있으면
+  s = NS(k9RoadModes=(2, 2, 2, 2, 2), k9_curve_lift=((0.0, 50.0, 2.0),))
+  CarrotServ._k9_road_memory(s, None, NS(), 0.0, False)             # 읽다가 오류가 나도
+  assert s.k9_road_log.startswith("ERR") and s.k9_curve_lift == ()

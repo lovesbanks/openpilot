@@ -37,7 +37,7 @@ class CurveSpeed:
 
 
 def curve_speed(model, v_ego, sensitivity=1.0, lower_limit_kph=30.0, *, speed_ratio=1.0, a_ego=0.0,
-                highway_floor_kph=0.0, floor_lat_accel=2.5, budget_fn=None):
+                highway_floor_kph=0.0, floor_lat_accel=2.5, budget_fn=None, lift=()):
   """Find the tightest distance-adjusted speed constraint on a valid model path.
 
   A three-node median rejects isolated yaw spikes before taking any minimum.
@@ -98,6 +98,9 @@ def curve_speed(model, v_ego, sensitivity=1.0, lower_limit_kph=30.0, *, speed_ra
       learned = budget_fn(curve)
       if learned is not None and math.isfinite(learned) and learned > 0.0:
         node_budget = learned
+    for near_m, far_m, budget in lift:      # K9(12-27) 발로 가르치기: 악셀을 밟고 지나간 바로 그 커브 구간만 그때 옆 힘까지
+      if near_m <= distance[i] <= far_m and math.isfinite(budget) and budget * curve > 0.0:     # 굽은 쪽이 같을 때만
+        node_budget = max(node_budget, min(2.15, abs(budget)))
     curve_ms = max(floor_ms, math.sqrt(node_budget / abs(curve)))
     if k9_floor_ms > 0.0 and floor_lat_accel > 0.0:
       curve_ms = max(curve_ms, min(k9_floor_ms, math.sqrt(floor_lat_accel / abs(curve))))

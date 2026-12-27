@@ -1857,6 +1857,7 @@ class CarrotServ:
   def _k9_road_memory(self, sm, CS, now, highway):
     """K9(12-23) 길 기억. (속도 상한 km/h, 까닭)을 돌려주고 self.k9_tunnel·self.k9_road_log를 정한다."""
     self.k9_tunnel, self.k9_road_log = False, ""
+    self.k9_curve_lift = ()                  # 이번 주기에 새로 정한 것만 씀(꺼지거나 오류가 나면 남지 않게)
     try:
       modes = tuple(getattr(self, "k9RoadModes", (0, 0, 0, 0))) + (0,)
       if CS is None or max(modes) <= 0:
@@ -1892,6 +1893,7 @@ class CarrotServ:
         light=light, virtual_gps=vgps, tunnel_d=tunnel_d,
         toll_d=float(self.xDistToTurn) if self.xTurnInfo == 6 else None,
         m_curve=modes[0], m_stop=modes[1], m_tunnel=modes[2], m_toll=modes[3]))
+      self.k9_curve_lift = tuple(getattr(rm, 'lift', ()))
       if rm.save_due():
         self.params.put_nonblocking("K9RoadMemData", rm.dumps())
       self.k9_tunnel = bool(rm.tunnel and modes[2] >= 2)
