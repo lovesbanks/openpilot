@@ -2644,6 +2644,7 @@ class CarrotServ:
     msg.valid = True
     msg.carrotMan.activeCarrot = self.active_carrot
     msg.carrotMan.k9Tunnel = self.k9_tunnel
+    msg.carrotMan.k9Highway = bool(getattr(self, "k9_on_highway", False))
     msg.carrotMan.k9Road = "/".join(q for q in (self.k9_road_log, getattr(self, "k9_turn_lane_log", "")) if q)
     msg.carrotMan.externalRouteActive = self._external_route_connected()
     msg.carrotMan.nRoadLimitSpeed = int(self.nRoadLimitSpeed)

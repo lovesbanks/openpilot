@@ -58,6 +58,7 @@ struct CarrotMan @0x81c2f05a394cf4af {
 	vehicleNaviAtcActive @43 : Bool; # current ATC guidance comes from stock navigation
 	k9Tunnel @44 : Bool; # K9: 터널 안이거나 100m 앞(자동 추월·미리 옮기기 쉼)
 	k9Road @45 : Text; # K9: 길 기억 상태(로그용)
+	k9Highway @46 : Bool; # K9: 고속도로·램프 위(도로 이름은 10초 안에 받은 것만 믿음)
 }
 
 struct CarrotNaviState @0xaedffd8f31e7b55d {

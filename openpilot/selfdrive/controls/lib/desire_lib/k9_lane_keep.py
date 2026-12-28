@@ -5,6 +5,7 @@ import math
 
 from openpilot.selfdrive.controls.lib.desire_lib.exit_hug import ExitHug
 from openpilot.selfdrive.controls.lib.desire_lib.edge_avoid import line_at
+from openpilot.selfdrive.controls.lib.desire_lib.k9_ramp_seed import SEED as RAMP_SEED
 
 TRUCK_OFFSET = 0.20
 TRUCK_SEE_S, TRUCK_HOLD_S = 1.0, 3.0
@@ -73,17 +74,34 @@ RAMP_ON, RAMP_OFF = 1 / 400, 1 / 600
 BIN_M, BINS, MAX_RAMPS = 20.0, 30, 60
 SAME_M, HDG = 80.0, 40.0
 SHIFT_MAX, RAMP_LAT, RAMP_RATE = 0.8, 0.4, 0.4       # 저장 보정(m), 보정 옆 가속 상한(m/s²), 보정이 바뀌는 빠르기(m/s² 매 초)
+RAMP_DAMP, RAMP_VEL_T, RAMP_VEL_MIN = 1.6, 0.5, 0.10                     # 바깥으로 움직이는 빠르기에 맞춰 미리 힘을 뺌(m/s² / (m/s)), 빠르기 거르는 시간(초), 이보다 느린 움직임은 카메라 흔들림으로 봄
+WIDE_M, WIDE_GROW = 4.2, 0.25                        # 차로가 이보다 넓거나, 1초쯤 전보다 이만큼 넓어지면 쉼(갈라짐·합쳐짐)
+# 처음 가는 램프의 기본 보정(m, 바깥쪽). 로그 램프 커브 31개가 모두 안쪽으로 붙음(오른쪽 평균 57cm, 왼쪽 36cm, 오른쪽은 급할수록 더). (완만할 때, 급할 때)
+PRIOR = {-1: (0.35, 0.55), 1: (0.20, 0.30)}
+
+
+def ramp_prior(sg, k):
+  """sg: 굽은 쪽(왼쪽 1). k: 지금 굽은 정도. 보정(왼쪽 +)."""
+  a, b = PRIOR[sg]
+  return -sg * (a + (b - a) * max(0.0, min(1.0, (abs(k) - 1 / 250) / (1 / 100 - 1 / 250))))
 
 
 def _dist(a, b, c, d):
   return math.hypot((c - a) * 111320.0, (d - b) * 111320.0 * math.cos(math.radians((a + c) * 0.5)))
 
 
+def beside(leads):
+  """옆 차로 앞쪽 15m 안(나란히 가는 앞부분)에 움직이는 차가 있는지. 멈춘 것은 가드레일·벽일 수 있어 뺌."""
+  return any(math.isfinite(o.dRel) and 0.0 <= o.dRel < 15.0 and o.vLead > 3.0 for o in leads)
+
+
 class RampCenter:
   """고속도로 램프에서 가운데에서 벗어난 양을 커브 시작부터 20m마다 저장하고, 다음에 같은 램프에서 그만큼 미리 반대로 보정.
   거리의 기준은 GPS가 아니라 '커브가 시작된 순간'. GPS는 어느 램프인지 알아볼 때만 씀.
-  저장값은 돌 때마다 고침: 새 값 = 0.8 × 옛 값 + 0.7 × 남은 벗어남. 손으로 거든 곳은 거든 쪽으로 0.3m 더 원하는 것으로 봄."""
-  def __init__(self, data=""):
+  저장값은 돌 때마다 고침: 새 값 = 0.8 × 옛 값 + 0.7 × 남은 벗어남. 손으로 거든 곳은 거든 쪽으로 0.3m 더 원하는 것으로 봄.
+  처음 가는 램프와 아직 못 배운 자리는 기본 보정(PRIOR)을 씀(12-27). 어느 쪽이든 차로 가운데를 지나면 더 밀지 않음."""
+  def __init__(self, data="", seed=RAMP_SEED):
+    self.seed = [[float(e[0]), float(e[1]), float(e[2]), int(e[3]), 0, ([float(v) for v in e[5]] + [0.0] * BINS)[:BINS]] for e in seed]     # 저장하지 않음
     self.p = []                # [위도, 경도, 방향, 굽은 쪽, 순서, [보정(왼쪽 +) ...]]
     try:
       for e in json.loads(data) if data else []:
@@ -104,16 +122,24 @@ class RampCenter:
                       separators=(",", ":"))
 
   def _find(self, lat, lon, hdg, sg):
+    for src in (self.p, self.seed):         # 차가 배운 것이 먼저
+      e = self._near(src, lat, lon, hdg, sg)
+      if e is not None:
+        return e
+    return None
+
+  @staticmethod
+  def _near(src, lat, lon, hdg, sg):
     best, bd = None, SAME_M
-    for e in self.p:
+    for e in src:
       if e[3] == sg and abs((e[2] - hdg + 180.0) % 360.0 - 180.0) < HDG:
         d = _dist(lat, lon, e[0], e[1])
         if d < bd:
           best, bd = e, d
     return best
 
-  def update(self, dt, mode, highway, lat, lon, hdg, v, curv_left, active, lane_ok, pressed, torque, left_line, right_line, probs):
-    """curv_left: 지금 도는 곡률(왼쪽 +). torque: 왼쪽 +. lane_ok: 차선변경 중이 아님."""
+  def update(self, dt, mode, highway, lat, lon, hdg, v, curv_left, active, lane_ok, pressed, torque, left_line, right_line, probs, blind_l=False, blind_r=False):
+    """blind_*: 후측방 경고(그쪽으로는 안 밂). curv_left: 지금 도는 곡률(왼쪽 +). torque: 왼쪽 +. lane_ok: 차선변경 중이 아님."""
     self.note_t = max(0.0, self.note_t - dt)
     if mode <= 0:
       self.cur, self.lat_cmd = None, 0.0
@@ -123,7 +149,7 @@ class RampCenter:
       if highway and lane_ok and abs(curv_left) > RAMP_ON and v > 8.0 and abs(lat) > 1.0 and abs(lon) > 1.0:
         sg = 1 if curv_left > 0 else -1
         c = self.cur = {"lat": lat, "lon": lon, "hdg": hdg, "sg": sg, "s": 0.0, "off": 0.0, "act": 0.0, "t": 0.0,
-                        "b": [[0.0, 0.0] for _ in range(BINS)], "e": self._find(lat, lon, hdg, sg)}
+                        "b": [[0.0, 0.0] for _ in range(BINS)], "u": [0.0] * BINS, "pos": None, "vel": 0.0, "w": None, "e": self._find(lat, lon, hdg, sg)}
       else:
         self.lat_cmd = 0.0
         return 0.0
@@ -142,19 +168,38 @@ class RampCenter:
     pos = 0.0
     if seen:
       pos = (yl + yr) / 2.0             # 차로 가운데가 오른쪽(+)이면 차는 왼쪽으로 벗어난 것 → pos = 왼쪽으로 벗어난 양
+      if c["pos"] is not None and abs(pos - c["pos"]) < 0.25:
+        c["vel"] += ((pos - c["pos"]) / max(dt, 1e-3) - c["vel"]) * min(1.0, dt / RAMP_VEL_T)
+      else:
+        c["vel"] = 0.0                  # 차선이 튐
+      c["pos"] = pos
+      c["w"] = yr - yl if c["w"] is None else c["w"] + (yr - yl - c["w"]) * min(1.0, dt / 1.0)
       if active:
         help_ = (0.3 if torque > 0 else -0.3) if pressed else 0.0
         c["b"][i][0] += -pos + help_
         c["b"][i][1] += 1.0
-    if c["e"] is not None and seen and active and not pressed:
+    else:
+      c["pos"], c["vel"], c["w"] = None, 0.0, None
+    if seen and active and not pressed and yr - yl <= WIDE_M and yr - yl - c["w"] < WIDE_GROW:
       j = min(BINS - 1, int((c["s"] + v * 1.0) / BIN_M))      # 1초 앞의 보정을 미리
-      u = c["e"][5][j]
+      u = c["e"][5][j] if c["e"] is not None else 0.0
+      prior = u == 0.0
+      if prior:
+        u = ramp_prior(c["sg"], curv_left) if mode >= 2 else 0.0
       # 이미 가운데를 지나 반대로 벗어나 있으면 더 밀지 않음
-      if abs(u) >= 0.15 and u * -pos > -0.05 * abs(u):
-        L = max(15.0, v * 2.0)
-        want = max(-RAMP_LAT, min(RAMP_LAT, 0.5 * (u - pos) * 2.0 * v * v / (L * L)))
-        if want * u < 0.0:
-          want = 0.0
+      if abs(u) >= 0.15 and not (blind_l if u > 0.0 else blind_r):
+        if u * -pos > -0.05 * abs(u):
+          L = max(15.0, v * 2.0)
+          want = max(-RAMP_LAT, min(RAMP_LAT, 0.5 * (u - pos) * 2.0 * v * v / (L * L)))
+          if want * u < 0.0:
+            want = 0.0
+        out = c["vel"] * (1.0 if u > 0.0 else -1.0) - RAMP_VEL_MIN
+        if out > 0.0:                     # 바깥으로 움직이는 중이면 그만큼 미리 뺌(가운데를 지나치지 않게)
+          want = max(-RAMP_LAT, min(RAMP_LAT, want - math.copysign(RAMP_DAMP * out, u)))
+          if want * u < 0.0 and pos * u < 0.05 * abs(u):
+            want = 0.0                    # 가운데를 넘어가기 전에는 안쪽으로 되밀지 않음
+        if prior and want * u > 0.0:
+          c["u"][i] = u
     step = RAMP_RATE * dt if not pressed else 1e9
     self.lat_cmd += max(-step, min(step, want - self.lat_cmd))
     return self.lat_cmd / max(v * v, 1.0) if mode >= 2 else 0.0
@@ -165,16 +210,20 @@ class RampCenter:
       return
     m = [b[0] / b[1] if b[1] > 0 else 0.0 for b in c["b"]]
     e = c["e"]
+    if e is not None and not any(e is o for o in self.p):    # 예습으로 돈 램프: 그 값에서 시작해 차 기억으로 배움
+      e = [*e[:4], 0, list(e[5])]
+      self.p.append(e)
     if e is None and max(abs(v) for v in m) < 0.3:
       return                            # 가운데로 잘 돈 램프는 저장하지 않음
     q = 1 + max((x[4] for x in self.p), default=0)
     if e is None:
       e = [c["lat"], c["lon"], c["hdg"], c["sg"], q, [0.0] * BINS]
       self.p.append(e)
-      if len(self.p) > MAX_RAMPS:
-        self.p.remove(min(self.p, key=lambda x: x[4]))
     e[4] = q
-    e[5] = [max(-SHIFT_MAX, min(SHIFT_MAX, 0.8 * o + 0.7 * v)) if b[1] > 0 else o for o, v, b in zip(e[5], m, c["b"])]
+    if len(self.p) > MAX_RAMPS:
+      self.p.remove(min(self.p, key=lambda x: x[4]))
+    # 기본 보정으로 민 자리는 그 값이 '옛 값'. 배웠는데 0이면 0.01로 남김(0은 '아직 못 배움')
+    e[5] = [(round(max(-SHIFT_MAX, min(SHIFT_MAX, 0.8 * (o or w) + 0.7 * v)), 2) or 0.01) if b[1] > 0 else o for o, w, v, b in zip(e[5], c["u"], m, c["b"])]
     self.dirty = True
     self.note, self.note_t = f"LEARN{max(m, key=abs):+.1f}", 2.0
 

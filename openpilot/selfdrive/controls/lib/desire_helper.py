@@ -31,7 +31,7 @@ from openpilot.selfdrive.controls.lib.desire_lib.k9_return_rule import SlowRight
 from openpilot.selfdrive.controls.lib.desire_lib.lead_avoid import LeadAvoidJudge, AvoidConfig, AvoidInput  # K9
 from openpilot.selfdrive.controls.lib.desire_lib.edge_avoid import EdgeAvoider, EdgeConfig, EdgeInput  # K9
 from openpilot.selfdrive.controls.lib.desire_lib.exit_hug import ExitHug  # K9
-from openpilot.selfdrive.controls.lib.desire_lib.k9_lane_keep import RampCenter, TruckShift  # K9(12-23)
+from openpilot.selfdrive.controls.lib.desire_lib.k9_lane_keep import RampCenter, beside, TruckShift  # K9(12-23)
 from openpilot.selfdrive.controls.lib.desire_lib.k9_left_mark import LeftMark
 from openpilot.selfdrive.carrot.lane_type import marking as k9_marking
 from openpilot.selfdrive.controls.lib.desire_lib.k9_color_road import ColorRoad  # K9
@@ -2984,9 +2984,12 @@ class DesireHelper:
           data = self.params.get("K9RampMemData")
           self.k9_ramp = RampCenter(data.decode() if isinstance(data, bytes) else (data or ""))
         rz = float(modeldata.orientationRate.z[0]) if len(modeldata.orientationRate.z) else 0.0     # 오른쪽 +
-        rdk = self.k9_ramp.update(DT_MDL, int(self.k9RampMemMode), "고속도로" in str(carrotMan.szPosRoadName), float(carrotMan.xPosLat),
+        # K9(12-28 교차검증): 티맵이 끊기면 옛 도로 이름이 남아 일반 도로에서도 켜질 수 있음 → 10초 안에 받은 이름일 때만(k9Highway).
+        # 바깥 차로에 나란히 가는 차는 후측방 경고가 안 켜질 수 있음 → 앞 레이더로도 봄
+        rdk = self.k9_ramp.update(DT_MDL, int(self.k9RampMemMode), bool(getattr(carrotMan, "k9Highway", False)) and "고속도로" in str(carrotMan.szPosRoadName), float(carrotMan.xPosLat),
                                   float(carrotMan.xPosLon), float(carrotMan.xPosAngle), v, -rz / max(v, 1.0), bool(lateral_active and free), off,
-                                  bool(carstate.steeringPressed), float(carstate.steeringTorque), ll, rl, pr)
+                                  bool(carstate.steeringPressed), float(carstate.steeringTorque), ll, rl, pr,
+                                  bool(carstate.leftBlindspot) or beside(radarState.leadsLeft), bool(carstate.rightBlindspot) or beside(radarState.leadsRight))
         if self.k9_ramp.dirty:
           self.k9_ramp.dirty = False
           self.params.put_nonblocking("K9RampMemData", self.k9_ramp.dumps())
