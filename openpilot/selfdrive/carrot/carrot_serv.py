@@ -413,7 +413,7 @@ class CarrotServ:
     # K9(12-24) 카메라가 차선을 놓치면 알리고 속도를 조금 낮춤. 0 끔, 1 알림만, 2 알림 + 속도
     self.k9CamPoorMode = self._get_int_param("K9CamPoorMode", 1)
     # K9(12-23 진욱님) 길 기억: 커브 속도·정지선·터널·톨게이트(0 끔, 1 기록만, 2 적용), 내리막 미리 감속
-    self.k9RoadModes = tuple(self._get_int_param(k, 1) for k in ("K9CurveMemMode", "K9StopMemMode", "K9TunnelMode", "K9TollMode", "K9BumpMode"))
+    self.k9RoadModes = tuple(self._get_int_param(k, 1) for k in ("K9CurveMemMode", "K9StopMemMode", "K9TunnelMode", "K9TollMode", "K9BumpMode", "K9ShapeMemMode"))
     self.k9DownhillMode = self._get_int_param("K9DownhillMode", 1)
     self.k9StopObstacleMode = self._get_int_param("K9StopObstacleMode", 1)
     # K9: 고속도로·자동차전용도로(램프 포함) 커브 최저 속도(km/h). 0이면 끔(국도와 같은 최저 속도 사용).
@@ -1859,7 +1859,7 @@ class CarrotServ:
     self.k9_tunnel, self.k9_road_log = False, ""
     self.k9_curve_lift = ()                  # 이번 주기에 새로 정한 것만 씀(꺼지거나 오류가 나면 남지 않게)
     try:
-      modes = tuple(getattr(self, "k9RoadModes", (0, 0, 0, 0))) + (0,)
+      modes = tuple(getattr(self, "k9RoadModes", (0, 0, 0, 0))) + (0, 0)
       if CS is None or max(modes) <= 0:
         return 250, ""
       from openpilot.selfdrive.carrot.k9_road_memory import RoadMemory
@@ -1883,6 +1883,11 @@ class CarrotServ:
         vgps = bool(nv.vehicle.virtualGps)
         if nv.guidanceCurrent.meta.present and int(nv.guidanceCurrent.turnType) == 121:
           tunnel_d = float(nv.guidanceCurrent.distanceM)
+      cam_k = None                          # 카메라가 본 5~60m 앞의 가장 굽은 정도(잘못 외운 커브 풀기용)
+      if len(modes) > 5 and modes[5] > 0 and rm.caps and sm.alive.get('modelV2', False):
+        md = sm['modelV2']
+        cam_k = max((abs(w) / max(3.0, u) for d, u, w in zip(md.position.x, md.velocity.x, md.orientationRate.z) if 5.0 < d < 60.0), default=None)
+      shape_min = max(float(getattr(self, "autoCurveSpeedLowerLimit", 0) or 0), float(getattr(self, "k9HighwayRampMin", 0) or 0) if highway else 0.0)
       av = list(getattr(cc, 'angularVelocity', []))
       cap, why = rm.update(dt, dict(
         bump_d=float(self.xSpdDist) if getattr(self, 'xSpdType', -1) == 22 and self.xSpdDist > 0 else None, shake=float(av[1]) if len(av) == 3 else None, m_bump=modes[4],
@@ -1892,6 +1897,7 @@ class CarrotServ:
         turn=int(self.xTurnInfo), turn_d=float(self.xDistToTurn), grade=getattr(self, "k9_grade", None) or 0.0, limit=int(self.nRoadLimitSpeed or 0),
         light=light, virtual_gps=vgps, tunnel_d=tunnel_d,
         toll_d=float(self.xDistToTurn) if self.xTurnInfo == 6 else None,
+        m_shape=modes[5], shape_min=shape_min, cam_k=cam_k, blink=bool(getattr(CS, "leftBlinker", False) or getattr(CS, "rightBlinker", False)),
         m_curve=modes[0], m_stop=modes[1], m_tunnel=modes[2], m_toll=modes[3]))
       self.k9_curve_lift = tuple(getattr(rm, 'lift', ()))
       if rm.save_due():

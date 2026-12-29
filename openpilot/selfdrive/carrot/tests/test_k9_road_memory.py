@@ -591,3 +591,141 @@ def test_carrot_serv_lift_does_not_linger():
   s = NS(k9RoadModes=(2, 2, 2, 2, 2), k9_curve_lift=((0.0, 50.0, 2.0),))
   CarrotServ._k9_road_memory(s, None, NS(), 0.0, False)             # 읽다가 오류가 나도
   assert s.k9_road_log.startswith("ERR") and s.k9_curve_lift == ()
+
+
+# ---- 길 굽음(R, 12-29) ----
+def shape(m, s0=0, s1=1300, v=22.0, **kw):
+  return drive(m, s0, s1, v, **{**dict(k=curve, m_shape=2), **kw})
+
+
+def test_shape_learned_on_cruise_and_used_next_time():
+  m = RoadMemory("", seed={})
+  assert all(c == NONE for _, c, _ in shape(m))                   # 처음 지날 때는 안 줄임
+  assert not m.p["C"] and len(m.p["R"]) == 1 and abs(m.p["R"][0][3] - math.sqrt(2.0 / 0.006) * 3.6) < 2.0
+  m2 = RoadMemory(m.dumps(), seed={})
+  out = shape(m2)
+  first = next(s for s, c, w in out if c < 22 * 3.6)
+  assert 700 < first < 960 and all(w == "R" for _, c, w in out if c < NONE)
+  assert out[-1][1] == NONE and m2.p["R"][0][14] == 2
+
+
+def test_shape_is_gentle_and_bounded_before_real_bend():
+  m = RoadMemory("", seed={})
+  shape(m, v=15.0, k=lambda s: 0.012 if 1000 <= s < 1060 else 0.0)  # 시속 46 커브
+  assert 44.0 < m.p["R"][0][3] < 50.0
+  out = shape(RoadMemory(m.dumps(), seed={}), k=0.0)
+  caps = [min(c, 22 * 3.6) for _, c, _ in out]
+  assert min(caps) >= 22 * 3.6 - 12.1 and min(caps) < 70.0         # 굽기 전에는 12까지만
+  assert all(a - b <= 1.0 * 3.6 * 0.1 + 1e-6 for a, b in zip(caps, caps[1:]))
+  assert out[-1][1] == NONE
+
+
+def test_shape_released_when_camera_sees_straight_road():
+  m = RoadMemory("", seed={})
+  shape(m, v=20.0, k=lambda s: 0.010 if 1000 <= s < 1100 else 0.0)
+  out = shape(RoadMemory(m.dumps(), seed={}), k=0.0, cam_k=0.0003)
+  assert min(c for _, c, _ in out) < 80.0 and all(c == NONE for s, c, _ in out if s > 985)
+  bend = shape(RoadMemory(m.dumps(), seed={}), k=lambda s: 0.010 if 1000 <= s < 1100 else 0.0, cam_k=0.009)
+  assert min(c for s, c, _ in bend if 1005 < s < 1090) < 60.0
+
+
+def test_shape_not_learned_from_turns_lane_changes_and_modes():
+  for kw in (dict(blink=True), dict(turn=1, turn_d=20.0), dict(m_shape=0), dict(k=lambda s: 0.03 if 1000 <= s < 1050 else 0.0, v=9.0)):
+    m = RoadMemory("", seed={})
+    shape(m, **kw)
+    assert not m.p["R"], kw
+  m = RoadMemory("", seed={})
+  shape(m)
+  for kw in (dict(m_shape=1), dict(m_shape=0), dict(m_curve=0)):
+    assert all(c == NONE for _, c, _ in shape(RoadMemory(m.dumps(), seed={}), **kw)), kw
+
+
+def test_taught_curve_beats_shape():
+  m = RoadMemory("", seed={})
+  shape(m)
+  shape(m, v=20.0, cruise=False)                                  # 직접 속도를 정함(시속 72)
+  assert m.p["C"] and m.p["R"]
+  out = shape(RoadMemory(m.dumps(), seed={}))
+  assert {w for _, c, w in out if c < NONE} == {"C"}
+
+
+def test_shape_other_road_and_ramp():
+  m = RoadMemory("", seed={})
+  fork = lambda s: max(0.0, 900.0 - s)
+  shape(m, highway=True, turn=lambda s: 4 if s < 900 else 0, turn_d=fork)
+  assert m.p["R"][0][5] == 4
+  assert all(c == NONE for _, c, _ in shape(RoadMemory(m.dumps(), seed={}), highway=True, k=0.0))
+  assert all(c == NONE for _, c, _ in shape(RoadMemory(m.dumps(), seed={}), hdg=180.0, k=0.0))
+
+
+def test_shape_bad_data_and_limit():
+  assert not RoadMemory('{"R":[[35,126,0,60,1,0,300],[35,126,0,900,1,0,300,35,126,0,100,1],["a"]]}', seed={}).p["R"]
+  e = [35.0, 126.0, 0, 60.0, 1, 0, 300, 35.003, 126.0, 0, 100, 3]
+  m = RoadMemory('{"R":[' + ",".join(str(e) for _ in range(700)) + "]}", seed={})
+  assert len(m.p["R"]) == LIMITS["R"] and m.p["R"][0][14] == 3
+
+
+def test_shipped_shape_seed_is_valid_and_slows_first_visit():
+  from openpilot.selfdrive.carrot.k9_road_seed import SEED
+  assert SEED["R"] and all(len(e) == 11 and 30.0 <= e[3] <= 100.0 and 60 <= e[6] <= 330 and e[5] in (0, 3, 4) for e in SEED["R"])
+  s = {"R": [[LAT0 + 700 * DEG, LON0, 0, 60.0, 0, 0, 300, LAT0 + 1000 * DEG, LON0, 0, 100]]}
+  out = shape(RoadMemory("", seed=s))
+  assert min(c for s_, c, _ in out if s_ < 1000) < 75.0
+
+
+def test_carrot_serv_shape_glue():
+  from types import SimpleNamespace as NS
+  from openpilot.selfdrive.carrot.carrot_serv import CarrotServ as C
+  m = RoadMemory("", seed={})
+  shape(m)
+
+  class SM(dict):
+    alive = {"longitudinalPlan": True, "carrotNavi": False, "radarState": True, "modelV2": True}
+  me = NS(k9RoadModes=(2, 0, 0, 0, 0, 2), params=NS(get=lambda k: m.dumps().encode(), put_nonblocking=lambda k, v: None), autoCurveSpeedLowerLimit=30,
+          vpPosPointLat=LAT0, vpPosPointLon=LON0, bearing=0.0, xTurnInfo=0, xDistToTurn=0, nRoadLimitSpeed=80)
+  cs = NS(vEgo=22.0, steeringAngleDeg=0.0, gasPressed=False, brakePressed=False, leftBlinker=False, rightBlinker=False)
+  md = NS(position=NS(x=[0.0, 30.0]), velocity=NS(x=[22.0, 22.0]), orientationRate=NS(z=[0.0, 0.13]))
+  sm = SM(controlsState=NS(curvature=0.0), radarState=NS(leadOne=NS(status=False, dRel=0.0)), longitudinalPlan=NS(trafficState=0),
+          carControl=NS(longActive=True), modelV2=md)
+  for i in range(125):
+    me.vpPosPointLat = LAT0 + (690 + 2.2 * i) * DEG
+    cap, why = C._k9_road_memory(me, sm, cs, 1.0 + 0.1 * i, False)
+  assert why == "R" and cap < 79.0 and not me.k9_road_log.startswith("ERR")
+
+
+def seed_r(*rows):
+  return {"R": [[LAT0 + a * DEG, LON0, 0, v, 0, 0, b - a, LAT0 + b * DEG, LON0, 0, 100] for a, b, v in rows]}
+
+
+def test_shape_cut_holds_when_armed_slow_then_accelerating():
+  v = lambda s: min(22.0, 11.0 + max(0.0, s - 700) * 0.1)
+  out = [(s, c) for s, c, _ in shape(RoadMemory("", seed=seed_r((700, 1000, 45.0))), v=v, k=0.0)]
+  assert all(c >= v(s) * 3.6 - 12.1 for s, c in out)
+
+
+def test_shape_cut_does_not_add_up_over_curves():
+  m, v, s, low = RoadMemory("", seed=seed_r((400, 700, 50.0), (550, 850, 50.0), (900, 1200, 50.0))), 27.8, 300.0, 1e9
+  while s < 1500:                                                 # 차가 상한을 따라 실제로 느려짐
+    cap, _ = m.update(0.1, x(s, v, m_shape=2))
+    v = max(v - 0.12, min(cap / 3.6, v + 0.08, 27.8))
+    low, s = min(low, v), s + v * 0.1
+  assert low * 3.6 >= 100.0 - 12.5
+
+
+def test_shape_cap_has_no_step_after_gps_loss():
+  m, prev = RoadMemory("", seed=seed_r((700, 1000, 50.0))), None
+  for i in range(130):
+    s = 690 + 2.2 * i
+    cap, _ = m.update(0.1, x(s, 22.0, m_shape=2, **({} if not 60 <= i < 75 else dict(lat=0.0, lon=0.0))))
+    now = min(cap, 22 * 3.6)
+    assert prev is None or prev - now <= 1.0 * 3.6 * 0.1 + 1e-6
+    prev = now
+
+
+def test_shape_not_on_highway_mainline_and_ramp_reloads():
+  m = RoadMemory("", seed={})
+  shape(m, s1=3300, k=lambda s: 0.006 if 3000 <= s < 3100 else 0.0, highway=True, limit=100)
+  assert not m.p["R"]
+  fork = lambda s: max(0.0, 1200.0 - s)
+  shape(m, s1=1400, highway=True, turn=4, turn_d=fork)            # 분기점 전에 굽기 시작한 램프
+  assert m.p["R"][0][9] < 0.0 and len(RoadMemory(m.dumps(), seed={}).p["R"]) == 1

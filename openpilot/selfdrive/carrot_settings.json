@@ -263,7 +263,8 @@
                 "CcncLaneTypeDetection",
                 "K9EdgeAvoidMode",
                 "K9TruckShift",
-                "K9RampMemMode"
+                "K9RampMemMode",
+                "K9CurveCenter"
               ]
             },
             {
@@ -376,6 +377,7 @@
                 "AutoCurveSpeedFactor",
                 "K9CurveLearnMode",
                 "K9CurveMemMode",
+                "K9ShapeMemMode",
                 "K9DownhillMode",
                 "K9GradeComp",
                 "K9LowSpeedTurnMin",
@@ -5784,6 +5786,24 @@
     },
     {
       "group": "감속제어",
+      "name": "K9ShapeMemMode",
+      "title": "K9 길 굽음 기억(1)",
+      "descr": "크루즈로 지나간 커브의 굽은 정도를 기억해, 다음에 그 커브 앞에서 카메라보다 먼저 부드럽게 줄임.",
+      "k9_value": 2,
+      "k9_detail": "■ 하는 일\n크루즈로 지나간 커브의 굽은 정도를 기억해, 다음에 그 커브 앞에서 카메라보다 먼저 부드럽게 줄임. 속도를 직접 가르친 커브는 그 속도가 먼저임.\n\n■ 고르는 값\n0: 끔\n1: 차는 그대로 두고 주행 로그에 기록만\n2: 켬\n\n■ 이럴 때 바꾸기\n굽지 않은 길에서 까닭 없이 느려지면 1.\n\n■ 주의\n더 줄이기만 하고 빨라지게 하지 않음. K9 커브 속도 기억이 0이면 함께 꺼짐. 최대 600곳.",
+      "egroup": "DECEL",
+      "etitle": "K9ShapeMemMode",
+      "edescr": "0 off, 1 log only, 2 on",
+      "cgroup": "减速控制",
+      "ctitle": "K9ShapeMemMode",
+      "cdescr": "0 off, 1 log only, 2 on",
+      "min": 0,
+      "max": 2,
+      "default": 1,
+      "unit": 1
+    },
+    {
+      "group": "감속제어",
       "name": "K9StopMemMode",
       "title": "K9 정지선 기억(1)",
       "descr": "빨간불에 맨 앞으로 섰던 자리를 기억해, 다음에 200m 앞부터 초록불이 아니면 더 빨라지지 않고, 빨간불이 보이면 그 자리에 맞춰 부드럽게 줄임.",
@@ -5992,6 +6012,24 @@
       "edescr": "0 off, 1 log only, 2 on",
       "cgroup": "转向",
       "ctitle": "K9TruckShift",
+      "cdescr": "0 off, 1 log only, 2 on",
+      "min": 0,
+      "max": 2,
+      "default": 1,
+      "unit": 1
+    },
+    {
+      "group": "조향일반",
+      "name": "K9CurveCenter",
+      "title": "K9 일반 도로 커브 가운데(1)",
+      "descr": "고속도로가 아닌 길의 커브에서 안쪽으로 붙지 않게 차로 가운데 쪽으로 살짝 밀어 줌.",
+      "k9_value": 2,
+      "k9_detail": "■ 하는 일\n고속도로가 아닌 길의 커브에서 안쪽으로 붙지 않게 차로 가운데 쪽으로 살짝 밀어 줌. 시속 40 이상, 양쪽 차선이 보일 때만.\n\n■ 고르는 값\n0: 끔\n1: 차는 그대로 두고 주행 로그에 기록만\n2: 켬\n\n■ 이럴 때 바꾸기\n커브에서 바깥쪽으로 밀리는 느낌이 들면 1.\n\n■ 주의\n마주 오는 차가 보이면 중앙선 쪽으로 밀지 않음. 핸들을 잡으면 바로 쉼.",
+      "egroup": "LAT",
+      "etitle": "K9CurveCenter",
+      "edescr": "0 off, 1 log only, 2 on",
+      "cgroup": "转向",
+      "ctitle": "K9CurveCenter",
       "cdescr": "0 off, 1 log only, 2 on",
       "min": 0,
       "max": 2,

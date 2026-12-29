@@ -15,7 +15,7 @@ from openpilot.common.params import Params
 #from openpilot.selfdrive.controls.lib.lane_planner import LanePlanner
 from openpilot.selfdrive.controls.lib.lane_planner_2 import LanePlanner
 from openpilot.selfdrive.controls.lib.lane_model_speed import LaneModelSpeedGuard
-from openpilot.selfdrive.controls.lib.k9_low_center import LowCenter, STD_MAX as LOW_CENTER_STD_MAX  # K9
+from openpilot.selfdrive.controls.lib.k9_low_center import LowCenter  # K9
 from openpilot.selfdrive.controls.lib.lane_center_blend import LaneCenterBlend, dump_table, k9_offset_active, load_table  # K9: ad2das 포크
 from collections import deque
 
@@ -218,13 +218,13 @@ class LateralPlanner:
                 if abs(float(o.yRel)) > 0.8]
         if float(self.LP.rll_y[0] - self.LP.lll_y[0]) < 2.7:   # 교차검증(12-25): 좁은 차로에서는 후측방 경고가 켜진 쪽으로 가지 않음
           side += [(0.0, 2.0, r) for on, r in ((cs.leftBlindspot, False), (cs.rightBlindspot, True)) if on]
-        clear = max(float(md.laneLineStds[1]), float(md.laneLineStds[2])) <= LOW_CENTER_STD_MAX   # LP.l_prob는 흐릿함·폭으로 이미 깎여 절반만 켜짐
+        line_std = max(float(md.laneLineStds[1]), float(md.laneLineStds[2]))   # LP.l_prob는 흐릿함·폭으로 이미 깎여 절반만 켜짐. 기준은 LowCenter가 정함(12-29)
         self.k9_low_center.update(DT_MDL, float(cs.vEgo), bool(sm['carControl'].latActive) if sm.seen.get('carControl', False) else False,
-                                  busy, bool(cs.steeringPressed), float(self.LP.lll_prob) if clear else 0.0, float(self.LP.rll_prob) if clear else 0.0,
+                                  busy, bool(cs.steeringPressed), float(self.LP.lll_prob), float(self.LP.rll_prob),
                                   self.LP.ll_x, self.LP.lll_y, self.LP.rll_y, model_path_x, model_path_y,
-                                  float(md.action.desiredCurvature), side)
+                                  float(md.action.desiredCurvature), side, line_std)
       else:
-        self.k9_low_center.k = 0.0
+        self.k9_low_center = LowCenter()   # 쉬는 동안의 묵은 상태로 바로 시작하지 않게(교차검증 12-29)
     except Exception:
       self.k9_low_center = LowCenter()
     #self.lanelines_active = True if self.LP.d_prob > 0.3 and self.LP.lanefull_mode else False

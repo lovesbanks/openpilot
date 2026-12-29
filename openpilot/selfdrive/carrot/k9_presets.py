@@ -265,6 +265,10 @@ PRESETS = [
   #     (왼쪽 깜빡이를 켜면 추월, 오른쪽 깜빡이를 켜면 복귀. 12-25에 정하신 방식)
   (48, {"K9LeadAvoidMode": 4, "K9OvertakeAccel": 80, "K9OvertakeFast": 1, "K9OvertakeLever": 1, "K9OvertakeBusBlock": 1,
         "K9BlinkerNoLaneChange": 1}),
+  # 49: 2026-12-29 진욱님 "기록만 하지 말고 적용해": 크루즈로 지나간 커브의 굽은 정도를 외워 다음에 미리 줄임(묶음 83)
+  (49, {"K9ShapeMemMode": 2}),
+  # 50: 2026-12-29 진욱님 "올려 검증해서": 일반 도로 커브도 차로 가운데로(묶음 84)
+  (50, {"K9CurveCenter": 2}),
 ]
 
 

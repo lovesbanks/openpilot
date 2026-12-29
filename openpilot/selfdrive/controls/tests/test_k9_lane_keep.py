@@ -1,6 +1,7 @@
 """K9 차로 안 자리잡기(12-23): 화물차 옆 비켜 가기, 램프 가운데 잡기 기억."""
 from types import SimpleNamespace
-from openpilot.selfdrive.controls.lib.desire_lib.k9_lane_keep import BINS, RampCenter, TruckShift, beside, long_vehicle
+from openpilot.selfdrive.controls.lib.desire_lib.k9_lane_keep import (BINS, ROAD_LAT, ROAD_PRIOR, ROAD_WIDE_M, RampCenter, TruckShift, beside,
+                                                                              long_vehicle, oncoming, road_curve_ok)
 
 P = (0.9, 0.9)
 
@@ -188,3 +189,103 @@ def test_ramp_stops_when_road_name_goes_stale():
   assert spin(r, -0.6) > 0.1
   ll, rl = lines(-0.6)
   assert r.update(0.05, 2, False, 36.0, 127.0, 0.0, 16.0, -0.008, True, True, False, 0.0, ll, rl, P) == 0.0 and r.cur is None
+
+
+# ---- 일반 도로 커브(12-29) ----
+def road():
+  return RampCenter("", seed=[], prior=ROAD_PRIOR, lat_max=ROAD_LAT, learn=False, tag="K9CC", wide=ROAD_WIDE_M)
+
+
+def test_road_curve_pushes_outward_within_limit_and_learns_nothing():
+  for k, pos, sign in ((-0.006, -0.35, 1), (0.006, 0.35, -1)):      # 오른쪽 커브에서 오른쪽으로 붙음 → 왼쪽으로 / 그 반대
+    r = road()
+    ll, rl = lines(pos, 3.3)
+    out = [r.update(0.05, 2, True, 1e2, 1e2, 0.0, 15.0, k, True, True, False, 0.0, ll, rl, P) for _ in range(400)]
+    assert out[-1] * sign > 0 and max(abs(o) for o in out) * 225.0 <= ROAD_LAT + 1e-6
+    assert max(abs(b - a) for a, b in zip(out, out[1:])) * 225.0 <= 0.4 * 0.05 + 1e-9
+    assert r.log().startswith("K9CC:")
+    for _ in range(40):
+      r.update(0.05, 2, True, 1e2, 1e2, 0.0, 15.0, 0.0, True, True, False, 0.0, ll, rl, P)
+    assert r.cur is None and not r.p and not r.dirty
+
+
+def test_road_curve_rests():
+  ll, rl = lines(-0.35, 3.3)
+  base = dict(mode=2, highway=True, active=True, lane_ok=True, pressed=False, left_line=ll, right_line=rl, probs=P)
+  for kw in (dict(mode=1), dict(highway=False), dict(active=False), dict(lane_ok=False), dict(pressed=True), dict(probs=(0.3, 0.9)), dict(blind_l=True),
+             dict(zip(("left_line", "right_line"), lines(0.25, 3.3))), dict(zip(("left_line", "right_line"), lines(-0.35, 2.7)))):
+    r = road()
+    a = {**base, **kw}
+    out = [r.update(0.05, a["mode"], a["highway"], 1e2, 1e2, 0.0, 15.0, -0.006, a["active"], a["lane_ok"], a["pressed"], 0.0, a["left_line"], a["right_line"], a["probs"],
+                    a.get("blind_l", False)) for _ in range(60)]
+    assert all(o == 0.0 for o in out), kw
+
+
+def test_road_curve_only_on_ordinary_roads():
+  ok = lambda **kw: road_curve_ok(**{**dict(v=15.0, curv_left=0.005, highway=False, turn=0, turn_d=0.0, atc="none", blinker=False), **kw})
+  assert ok() and ok(atc="") and ok(turn=2, turn_d=900.0)
+  assert not any((ok(v=10.0), ok(curv_left=0.03), ok(highway=True), ok(turn=2, turn_d=80.0), ok(atc="turn left"), ok(atc="fork right"), ok(blinker=True), ok(v=28.0)))
+  # 길 안내 중의 '준비' 단계는 가까워질 때까지 켬(12-29 가상 시험장)
+  assert ok(turn=8, turn_d=12246.0, atc="straight prepare") and ok(turn=4, turn_d=2386.0, atc="fork right prepare") and ok(turn=2, turn_d=300.0, atc="turn right prepare")
+  assert not any((ok(turn=4, turn_d=380.0, atc="fork right prepare"), ok(turn=2, turn_d=140.0, atc="turn right prepare"), ok(turn=3, turn_d=900.0, atc="fork left")))
+  assert ok(v=11.0, running=True) and not ok(v=11.0) and not ok(v=10.0, running=True)      # 문턱에서 떨리지 않게
+
+
+def _helper(**kw):
+  from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+  dh = DesireHelper()
+  dh.k9CurveCenter, dh.k9RampMemMode, dh.k9TruckShift = 2, 0, 0
+  dh.k9_live_tracks = SimpleNamespace(points=kw.pop("tracks", []))
+  ll, rl = lines(kw.pop("pos", -0.35), 3.3)
+  ln = lambda q: SimpleNamespace(x=q[0], y=q[1])
+  cs = SimpleNamespace(vEgo=15.0, steeringPressed=False, steeringTorque=0.0, leftBlindspot=False, rightBlindspot=False, leftBlinker=False, rightBlinker=False)
+  md = SimpleNamespace(laneLines=[ln(ll), ln(ll), ln(rl), ln(rl)], laneLineProbs=[0.9] * 4, orientationRate=SimpleNamespace(z=[kw.pop("rz", 0.09)]))
+  rs = SimpleNamespace(leadsLeft=[], leadsRight=[])
+  cm = SimpleNamespace(xTurnInfo=0, xDistToTurn=0, atcType="none", szPosRoadName=kw.pop("name", "국도22호선"), k9Highway=False, nRoadLimitSpeed=60, xPosLat=35.0, xPosLon=126.0, xPosAngle=0.0)
+  return dh, [dh._k9_lane_keep(cs, md, rs, cm, True, True) for _ in range(80)]
+
+
+def test_glue_direction_and_oncoming():
+  dh, out = _helper()                                               # 오른쪽 커브(rz +), 오른쪽(안쪽)으로 붙음
+  assert out[-1] > 0 and out[-1] * 225.0 <= ROAD_LAT + 1e-6 and dh.k9_road_curve.log().startswith("K9CC:+")
+  assert all(o == 0.0 for o in _helper(tracks=[SimpleNamespace(dRel=80.0, yRel=3.2, vLead=-14.0)])[1])
+  dh, out = _helper(rz=-0.09, pos=0.35, tracks=[SimpleNamespace(dRel=80.0, yRel=3.2, vLead=-14.0)])
+  assert out[-1] < 0                                                # 왼쪽 커브에서 중앙선에서 멀어지는 쪽은 마주 오는 차가 있어도 됨
+  assert all(o == 0.0 for o in _helper(name="남해고속도로")[1])
+
+
+def test_center_learning_rests_while_road_curve_pushes():
+  from openpilot.selfdrive.controls.lib.lane_center_blend import k9_offset_active
+  assert k9_offset_active("x |K9CC:+0.20") and not k9_offset_active("x")
+
+
+def step_road(r, ll, rl, k=-0.006, n=60, mode=2):
+  return [r.update(0.05, mode, True, 1e2, 1e2, 0.0, 15.0, k, True, True, False, 0.0, ll, rl, P) for _ in range(n)]
+
+
+def test_road_curve_gives_up_when_a_line_jumps_outward():
+  xs = [0.0, 10.0, 50.0, 100.0]
+  r = road()
+  step_road(r, *lines(0.0, 3.0), k=0.006)
+  out = step_road(r, (xs, [-1.5] * 4), (xs, [2.1] * 4), k=0.006, n=200)      # 오른쪽 선이 0.6m 밖(갓길 선)
+  assert all(abs(o) * 225.0 < 0.06 for o in out[:20]) and all(o == 0.0 for o in out[20:])
+  assert all(o == 0.0 for o in step_road(road(), *lines(-0.35, 3.8)))
+
+
+def test_road_curve_log_only_and_s_curve():
+  r = road()
+  assert all(o == 0.0 for o in step_road(r, *lines(-0.35, 3.3), mode=1)) and r.log().startswith("K9CC:+")
+  r = road()
+  assert step_road(r, *lines(-0.35, 3.3))[-1] > 0
+  assert all(o <= 0.0 for o in step_road(r, *lines(0.35, 3.3), k=0.006))
+
+
+def test_oncoming_follows_the_bend():
+  p = lambda d, y, v=-14.0: [SimpleNamespace(dRel=d, yRel=y, vLead=v)]
+  assert oncoming(p(80.0, 3.2), 0.0) and not oncoming(p(80.0, 3.2, 5.0), 0.0) and not oncoming(p(80.0, -16.0), 0.0)
+  assert oncoming(p(80.0, 3.2 - 0.006 * 3200), -0.006)                       # 오른쪽 커브 너머 반대 차로
+
+
+def test_glue_keeps_resting_after_oncoming_and_resets_when_off():
+  dh, _ = _helper(tracks=[SimpleNamespace(dRel=80.0, yRel=3.2, vLead=-14.0)])
+  assert dh._k9_curve_onc == 3.0

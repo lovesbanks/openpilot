@@ -132,9 +132,9 @@ def load_table(text) -> np.ndarray:
 
 
 def k9_offset_active(desire_log) -> bool:
-  """desireLog에 일부러 치우쳐 달리는 기능(화물차 K9TRK, 분기 붙기 K9HUG, 램프 K9RC, 길가 비켜가기 K9EV)이 움직이는 중인지."""
+  """desireLog에 일부러 치우쳐 달리는 기능(화물차 K9TRK, 분기 붙기 K9HUG, 램프 K9RC, 일반 도로 커브 K9CC, 길가 비켜가기 K9EV)이 움직이는 중인지."""
   for part in str(desire_log or "").split(" |")[1:]:
-    if part.startswith(("K9TRK:", "K9HUG:", "K9RC:")):
+    if part.startswith(("K9TRK:", "K9HUG:", "K9RC:", "K9CC:")):
       return True
     if part.startswith("K9EV:") and ":off" in part and ":off+0.00" not in part and ":off-0.00" not in part:
       return True

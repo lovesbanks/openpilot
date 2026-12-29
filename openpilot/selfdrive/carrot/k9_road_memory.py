@@ -9,6 +9,8 @@
   커브까지 온 길 위의 점(300m쯤 앞)을 같이 저장하고, 그 점을 15m 안으로 지날 때만 달린 거리로 커브를 셈(나란한 옆 길에서 줄지 않게).
   고속도로에서는 본선 커브(제한 80 이상이고 앞뒤 2km에 분기 없음)와 램프 커브(그 분기의 왼쪽·오른쪽)를 나누고, 어느 쪽인지 모르면 배우지 않음.
   램프는 티맵이 같은 쪽 분기로 가라고 할 때만 씀. 커브 자리에 왔는데 길이 굽지 않으면 바로 풂.
+- 길 굽음(R, 12-29): 크루즈로 지나간 커브도 굽은 정도를 외워, 다음에 카메라가 멀리서 놓치는 커브 앞에서 미리 부드럽게 줄임.
+  속도를 가르친 커브(C)가 있으면 그것만 씀. 더 줄이기만 하고, 감속은 약하게(0.6m/s²) 하고, 가까이 가서 카메라가 곧은 길로 보면 바로 풂.
 - 정지선(S): 빨간불에 맨 앞으로 선 자리. 다음에 200m 앞부터 초록불이 아니면 더 빨라지지 않고, 카메라가 빨간불을 보면 바로 그 자리에 맞춰 줄이기 시작.
   불 색을 모르는데 세우지는 않음. 마지막에 멈추는 것은 원래 기능이 함.
 - 터널(T): 티맵의 터널 안내와 '가상 위치'(터널 안에서 GPS가 끊기면 티맵이 켜는 표시)로 시작·길이를 저장. 터널 안과 100m 앞에서는 자동 추월·미리 옮기기를 하지 않음.
@@ -22,8 +24,8 @@ import math
 
 from openpilot.selfdrive.carrot.k9_road_seed import SEED
 
-LIMITS = {"C": 300, "S": 200, "T": 200, "G": 60, "B": 200}
-SEED_SAME_M = {"C": 60.0, "S": 40.0, "T": 150.0}        # 차가 배운 곳이 이 안에 있으면 예습은 쓰지 않음(커브는 커브 시작점끼리)
+LIMITS = {"C": 300, "S": 200, "T": 200, "G": 60, "B": 200, "R": 600}
+SEED_SAME_M = {"C": 60.0, "S": 40.0, "T": 150.0, "R": 60.0}        # 차가 배운 곳이 이 안에 있으면 예습은 쓰지 않음(커브는 커브 시작점끼리)
 KPH = 1 / 3.6
 CURVE_ON, CURVE_OFF = 1 / 400, 1 / 500
 CURVE_MIN_S, CURVE_MIN_LAT = 2.0, 1.0      # 이보다 짧거나 옆 힘이 작은(완만한) 커브는 저장하지 않음
@@ -39,6 +41,12 @@ NONE = 250.0
 TEACH_S, TEACH_UP, TEACH_LAT = 0.5, 10.0, 0.5      # 페달을 이만큼(초) 밟으면 가르친 것 / 한 번에 올리는 한도(km/h) / 브레이크로 가르칠 때 최소 옆 힘
 UP_MIN, OUT_ACCEL = 3.0, 0.8                       # 나갈 때 이만큼(km/h) 넘게 빨라졌을 때만 '올려서 나감' / 올리는 빠르기(m/s²)
 LIFT_K, LIFT_MAX, LIFT_MIN = 0.85, 2.15, 1.2       # 모델 곡률은 실제보다 15% 작음 / 상한은 k9_curve_learn과 같은 2.15(실제 약 2.5m/s²)
+# 길 굽음(R, 12-29). 굽은 정도는 옆 힘 SHAPE_LAT이 되는 속도로 바꿔 저장. 카메라 커브 감속(모델 옆 힘 1.58, 실제 약 1.8)보다 조금 넉넉함
+SHAPE_LAT, SHAPE_KPH = 2.0, (30.0, 100.0)            # 옆 힘 / 저장하는 속도 범위(이보다 빠르게 돌 수 있는 완만한 커브는 저장 안 함)
+SHAPE_DECEL, SHAPE_DROP = 0.6, 1.0                   # 미리 줄이는 세기 / 상한이 내려가는 빠르기 한도(m/s²)
+SHAPE_CUT = 12.0                                     # 실제로 굽기 전에는 다가가는 동안의 가장 빠른 속도에서 시속 이만큼까지만 줄임(잘못 외운 곳의 헛감속 막기)
+SHAPE_CITY_KPH, SHAPE_TURN_RAD, SHAPE_TURN_M = 40.0, 1.2, 100.0      # 램프가 아닌데 이보다 느린 커브, 또는 짧은 거리에서 이만큼(70도) 넘게 꺾은 것은 교차로 회전으로 봄
+SHAPE_DIFF, SHAPE_CAM_K = 0.20, 1 / 900              # 지난번과 이만큼 넘게 다르면 처음부터 다시 셈 / 카메라가 이보다 곧게 보면 곧은 길
 # 방지턱. 흔들림 = 앞뒤로 숙이는 속도(rad/s)의 최대. 진욱님이 직접 넘은 방지턱은 시속 28~31에서 0.19~0.27
 BUMP_OK, BUMP_LEARN, BUMP_SOFT = 0.20, 0.25, 0.12
 BUMP_V, BUMP_KEEP = (20.0, 50.0), 40.0       # 배울 때 속도 범위(km/h), 풀려서 이 속도에 이르면 지움
@@ -72,14 +80,16 @@ def approach_kph(v_target, dist, decel):
 
 class RoadMemory:
   def __init__(self, data="", seed=SEED):
-    self.seed = {k: [list(e) + ([-1.0, 0.0, 0.0] if k == "C" and len(e) == 11 else []) for e in seed.get(k, [])] for k in SEED_SAME_M}      # 예습(저장하지 않음)
+    self.seed = {k: [list(e) + ([-1.0, 0.0, 0.0] if k == "C" and len(e) == 11 else [-1.0, 0.0, 0.0, 1, 0] if k == "R" and len(e) == 11 else []) for e in seed.get(k, [])] for k in SEED_SAME_M}      # 예습(저장하지 않음)
     self.p = {k: [] for k in LIMITS}        # 한 곳 = [위도, 경도, 방향, 값, 순서, 표시, 거리]. C는 위치가 '앞쪽 점', 거리가 커브까지, 표시 0 일반 1 고속도로 본선 3 왼쪽·4 오른쪽 램프.
                                             # C는 뒤에 커브 시작 위도, 경도, 분기점에서 커브까지 거리(램프만), 커브 길이 넷이 더 붙고,
+                                            # R은 C와 같은 모양에 [같은 값으로 지난 횟수, 0]이 더 붙음. C는
                                             # 그 뒤에 가르친 것 셋: 올리기 시작한 자리(커브 시작부터 m, -1 없음), 나갈 때 속도(km/h, 0 없음), 카메라 옆 힘 한도(m/s², 0 없음, 부호는 굽은 쪽)
     self.q = 0
     self.dirty = False
     self.save_t = 0.0
     self.near = {k: [] for k in LIMITS}
+    self.near_c = []                        # 가까운 C(커브 시작 기준). 여기 있으면 R은 쓰지 않음
     self.near_t = 1e9
     self.state = ""                         # 로그용
     self.learned = ""
@@ -87,6 +97,8 @@ class RoadMemory:
     self.tunnel = False
     self.pos = None                         # 마지막으로 믿은 위치
     self.curve = None                       # 배우는 중인 커브
+    self.r_cap, self.r_last = NONE, None    # 길 굽음 상한(이번 주기, 지난 주기)
+    self.r_top, self.r_free = 0.0, 0.0      # 굽은 것을 보기 전까지 가장 빨랐던 속도(잇따른 R이 함께 씀), R 없이 지난 시간
     self.caps = []                          # 다가가는 중·지나는 중인 커브들 [곳, 남은 거리, 굽은 것을 봤나, 풀린 시간]
     self.trail = []                         # 최근에 지나온 점 [달린 거리, 위도, 경도, 방향], 20m마다
     self.odo = 0.0
@@ -127,6 +139,10 @@ class RoadMemory:
       for e in raw.get(k, []) if isinstance(raw.get(k, []), list) else []:
         try:
           v = [float(e[0]), float(e[1]), float(e[2]) % 360.0, float(e[3]), int(e[4]), int(e[5]), float(e[6])] + ([float(e[7]), float(e[8]), float(e[9]), float(e[10])] + ([float(q) for q in e[11:14]] if len(e) >= 14 else [-1.0, 0.0, 0.0]) if k == "C" else [])
+          if k == "R":
+            v += [float(q) for q in e[7:11]] + [-1.0, 0.0, 0.0, int(e[11]), 0]
+            if not SHAPE_KPH[0] <= v[3] <= SHAPE_KPH[1] or not (-400.0 <= v[9] <= 5000.0 and 0.0 <= v[10] <= 1500.0) or v[14] < 1:
+              continue
           if gps_ok(v[0], v[1]) and all(math.isfinite(x) for x in v) and 0.0 <= v[3] <= 20000.0 and 0.0 <= v[6] <= 400.0:
             if k == "C":
               v[10], v[11] = min(1500.0, max(0.0, v[10])), min(1500.0, max(-1.0, v[11]))
@@ -138,7 +154,7 @@ class RoadMemory:
       self.p[k] = sorted(self.p[k], key=lambda x: x[4])[-n:]
 
   def dumps(self):
-    return json.dumps({k: [[round(e[0], 5), round(e[1], 5), round(e[2]), round(e[3], 1), e[4], e[5], round(e[6])] + ([round(e[7], 5), round(e[8], 5), round(e[9]), round(e[10]), round(e[11]), round(e[12], 1), round(e[13], 2)] if k == "C" else []) for e in v]
+    return json.dumps({k: [[round(e[0], 5), round(e[1], 5), round(e[2]), round(e[3], 1), e[4], e[5], round(e[6])] + ([round(e[7], 5), round(e[8], 5), round(e[9]), round(e[10]), round(e[11]), round(e[12], 1), round(e[13], 2)] if k == "C" else [round(e[7], 5), round(e[8], 5), round(e[9]), round(e[10]), e[14]] if k == "R" else []) for e in v]
                        for k, v in self.p.items()}, separators=(",", ":"))
 
   def _store(self, kind, lat, lon, hdg, val, flag, same_m, note, ahead=0.0, extra=(), teach=False, no_lower=False):
@@ -176,6 +192,26 @@ class RoadMemory:
     self.near_t = 1e9
     self.learned, self.learned_t = note, 2.0
 
+  def _store_shape(self, c, kph):
+    """페달을 안 쓰고 지난 커브의 굽은 정도. 같은 커브면 섞고 지난 횟수를 셈."""
+    _, lat, lon, hdg = c["at"]
+    old = min((e for e in self.p["R"] if e[5] == c["flag"] and hdg_diff(e[2], hdg) < 40.0 and dist_m(c["lat"], c["lon"], e[7], e[8]) < 60.0),
+              key=lambda e: dist_m(c["lat"], c["lon"], e[7], e[8]), default=None)
+    self.q += 1
+    new = [lat, lon, hdg % 360.0, kph, self.q, c["flag"], c["ahead"], c["lat"], c["lon"], min(5000.0, c["fd"]) if c["flag"] >= 3 else 0.0,
+           min(1500.0, c["len"]), -1.0, 0.0, 0.0, 1, 0]
+    if old is None:
+      self.p["R"].append(new)
+      if len(self.p["R"]) > LIMITS["R"]:
+        self.p["R"].remove(min(self.p["R"], key=lambda e: e[4]))
+    else:
+      if abs(kph - old[3]) <= SHAPE_DIFF * old[3]:
+        new[3], new[14] = 0.5 * (old[3] + kph), min(99, old[14] + 1)
+      old[:] = new
+      new = old
+    self.skip[id(new)] = 30.0
+    self.dirty, self.near_t = True, 1e9
+
   def _use(self, e):
     """기억한 곳을 실제로 지났음: 자주 다니는 길이 새 길에 밀려 지워지지 않게 순서를 새로 함."""
     if e[4] < self.q and any(e is o for k in SEED_SAME_M for o in self.p[k]):
@@ -185,7 +221,7 @@ class RoadMemory:
 
   def _seed_near(self, k, x, r):
     """가까운 예습 가운데 차가 아직 배우지 않은 곳."""
-    i = 7 if k == "C" else 0
+    i = 7 if k in ("C", "R") else 0
     return [e for e in self.seed.get(k, []) if abs(e[0] - x["lat"]) < 0.01 and dist_m(x["lat"], x["lon"], e[0], e[1]) < r and
             not any(abs(o[i] - e[i]) < 0.002 and hdg_diff(o[2], e[2]) < 60.0 and dist_m(o[i], o[i + 1], e[i], e[i + 1]) < SEED_SAME_M[k] for o in self.p[k])]
 
@@ -222,6 +258,7 @@ class RoadMemory:
     self.lost_t = 0.0 if ok else self.lost_t + dt
     if not ok:
       self.curve = self.hold = None
+      self.r_cap, self.r_last = NONE, None    # 돌아왔을 때 옛 상한에서 이어 가지 않게
       if self.lost_t > 2.0:
         self.caps = []
       for c in self.caps:                   # 커브 안에서 위치가 잠깐 끊겨도 한도가 뚝 떨어지지 않게 달린 거리로 이어 감
@@ -230,13 +267,14 @@ class RoadMemory:
       return NONE, ""
     if self.near_t >= 1.0:
       self.near_t = 0.0
-      r = {"C": 60.0, "S": STOP_AHEAD_M, "T": 250.0, "G": 600.0, "B": 250.0}
+      r = {"C": 60.0, "R": 60.0, "S": STOP_AHEAD_M, "T": 250.0, "G": 600.0, "B": 250.0}
       self.near = {k: [e for e in v if abs(e[0] - x["lat"]) < 0.01 and dist_m(x["lat"], x["lon"], e[0], e[1]) < r[k] + 60.0]
                    for k, v in self.p.items()}
       for k in self.seed:
         self.near[k] += self._seed_near(k, x, r[k] + 60.0)
+      self.near_c = [e for e in self.p["C"] + self.seed.get("C", []) if abs(e[7] - x["lat"]) < 0.01 and dist_m(x["lat"], x["lon"], e[7], e[8]) < 500.0]
     best = (NONE, "")
-    for fn, mode in ((self._curve, x["m_curve"]), (self._stop, x["m_stop"]), (self._toll, x["m_toll"]), (self._bump, x.get("m_bump", 0))):
+    for fn, mode in ((self._curve, x["m_curve"]), (self._shape, x.get("m_shape", 0) if x["m_curve"] > 0 else 0), (self._stop, x["m_stop"]), (self._toll, x["m_toll"]), (self._bump, x.get("m_bump", 0))):
       if mode > 0:
         cap, why = fn(dt, x)
         if cap < NONE and why:
@@ -295,13 +333,15 @@ class RoadMemory:
   def _curve(self, dt, x):
     self._curve_learn(dt, x)
     armed = [c[0] for c in self.caps]
-    for e in self.near["C"]:                # 커브 앞쪽 점을 지나는 순간부터 달린 거리로 셈. 이어진 커브는 함께 셈
+    shapes = [e for e in self.near["R"] if e[14] >= x.get("shape_n", 1) and not any(self._same_curve(e, o) for o in self.near_c)] if x.get("m_shape", 0) > 0 else []
+    for e in self.near["C"] + shapes:       # 커브 앞쪽 점을 지나는 순간부터 달린 거리로 셈. 이어진 커브는 함께 셈
       if (id(e) not in self.skip and not any(e is a for a in armed) and hdg_diff(e[2], x["hdg"]) < 30.0 and
           dist_m(x["lat"], x["lon"], e[0], e[1]) < ANCHOR_M and self._going(e, x, e[6])):
         self.caps.append([e, e[6] + dist_m(x["lat"], x["lon"], e[0], e[1]), False, 0.0])   # 점에 닿기 조금 전에 잡힘
     a = min(1.1, max(0.5, DECEL + 5.0 * math.sin(math.radians(x["grade"]))))   # 내리막은 더 일찍, 오르막은 더 늦게
     late = -max(30.0, 1.2 * x["v"])         # 커브 자리를 이만큼 지나도록 길이 굽지 않으면 다른 길
-    best, keep = NONE, []
+    best, keep, shape = NONE, [], NONE
+    self.r_top = max(self.r_top, x["v"])
     for c in self.caps:
       e = c[0]
       c[1] -= x["v"] * dt
@@ -312,12 +352,23 @@ class RoadMemory:
       # 남은 거리로는 커브 시작점에 닿을 수 없으면 도중에 다른 길로 간 것(교차로 직진, 나들목 지나침)
       off = c[1] > 0.0 and dist_m(x["lat"], x["lon"], e[7], e[8]) > c[1] + OFF_PATH_M
       other = e[5] >= 3 and c[1] > 0.0 and x["turn"] in (3, 4) and x["turn"] != e[5] and 0.0 < x["turn_d"] < c[1] + 400.0
-      if off or other or (c[2] and c[3] >= 1.0 and c[1] < 0.0) or (not c[2] and c[1] < late) or c[1] < -e[10] - 20.0:   # 배운 커브 길이를 지나면 끝(이어진 다음 커브까지 끌고 가지 않음)
+      straight = False
+      if len(e) > 14 and not c[2]:          # R: 가까이 왔는데 카메라가 곧은 길로 보면(0.3초) 다른 길
+        cam = x.get("cam_k")
+        c[3] = c[3] + dt if cam is not None and 5.0 < c[1] < 35.0 and cam < SHAPE_CAM_K else 0.0
+        straight = c[3] >= 0.3
+      if straight or off or other or (c[2] and c[3] >= 1.0 and c[1] < 0.0) or (not c[2] and c[1] < late) or c[1] < -e[10] - 20.0:   # 배운 커브 길이를 지나면 끝(이어진 다음 커브까지 끌고 가지 않음)
         self.skip[id(e)] = 30.0
         if c[2]:
           self._use(e)
+          if len(e) > 14:
+            self.r_top = 0.0                # 정말 굽은 길을 지났으면 지금 속도부터 다시
         continue
       keep.append(c)
+      if len(e) > 14:
+        v = max(e[3], x.get("shape_min", 0.0), 0.0 if c[2] else self.r_top * 3.6 - SHAPE_CUT) * KPH
+        shape = min(shape, approach_kph(v, c[1] - 15.0 - 0.7 * x["v"], a * SHAPE_DECEL / DECEL))
+        continue
       cap = approach_kph(e[3] * KPH, c[1] - 15.0 - 0.7 * x["v"], a)
       past = -c[1] - e[11]                  # 올리기 시작한 자리를 지나 온 거리
       if e[11] >= 0.0 and past > 0.0 and e[12] > e[3]:
@@ -325,7 +376,28 @@ class RoadMemory:
       best = min(best, cap)
       self._add_lift(c, x)
     self.caps = keep
-    return best, "C" if keep else ""
+    self.r_cap = shape
+    rs = [c for c in keep if len(c[0]) > 14]
+    self.r_free = 0.0 if rs else self.r_free + dt
+    if self.r_free > 10.0:                  # 오래 없었으면 지금 속도부터 다시
+      self.r_top = 0.0
+    return best, "C" if best < NONE else ""
+
+  @staticmethod
+  def _same_curve(e, o):
+    return hdg_diff(e[2], o[2]) < 60.0 and dist_m(e[7], e[8], o[7], o[8]) < 60.0
+
+  def _shape(self, dt, x):
+    """길 굽음 상한. 뚝 떨어지지 않게 SHAPE_DROP보다 빨리 내리지 않음."""
+    if self.r_cap >= NONE:
+      self.r_last = None
+      return NONE, ""
+    now = x["v"] * 3.6
+    if self.r_cap < now:
+      self.r_last = max(self.r_cap, min(now, now if self.r_last is None else self.r_last) - SHAPE_DROP * 3.6 * dt)
+      return self.r_last, "R"
+    self.r_last = None
+    return self.r_cap, "R"
 
   def _add_lift(self, c, x):
     e = c[0]
@@ -341,7 +413,7 @@ class RoadMemory:
         self.curve = {"at": back, "ahead": self.odo - back[0] if back else 0.0, "flag": self._road_flag(x), "lim": x["limit"],
                       "lat": x["lat"], "lon": x["lon"], "fd": -x["turn_d"] if x["turn"] in (3, 4) and 0.0 < x["turn_d"] < 400.0 else self.fork_m, "s": x["k_sign"], "t": 0.0, "drv": 0.0, "lead": 0.0, "pk": 0.0, "vk": 0.0, "lat_a": 0.0, "off": 0.0, "touch": 0.0, "len": 0.0, "gap": 0.0,
                       "gas": 0.0, "brk": 0.0, "red": False, "brk_lead": False, "low": x["v"], "low_s": 0.0, "gas_up": 0.0, "out": x["v"],
-                      "g_run": 0.0, "g_max": 0.0, "g_lat": 0.0, "cr": 0.0}
+                      "g_run": 0.0, "g_max": 0.0, "g_lat": 0.0, "cr": 0.0, "ks": 0.0, "kp": 0.0, "rad": 0.0, "blink": False}
       return
     c["lim"] = min(c["lim"], x["limit"])    # 램프 제한속도는 늦게 바뀌므로 커브 동안의 가장 낮은 값
     if turning or x["v"] < 20 * KPH or x["angle"] > 120.0:
@@ -362,6 +434,10 @@ class RoadMemory:
       c["cr"] += dt if x["cruise"] and not x["gas"] else 0.0
       c["out"] = x["v"]
       c["t"] += dt
+      c["ks"] += (k - c["ks"]) * min(1.0, dt / 0.5)              # 튀는 값에 속지 않게 0.5초 고른 굽음의 최대
+      c["kp"] = max(c["kp"], c["ks"])
+      c["rad"] += k * x["v"] * dt
+      c["blink"] = c["blink"] or bool(x.get("blink"))
       c["len"] += x["v"] * dt + c["gap"]
       c["gap"] = 0.0
       c["off"] = 0.0
@@ -381,6 +457,10 @@ class RoadMemory:
     odd = c["brk"] > 0.0 and (c["red"] or c["brk_lead"])         # 빨간불·앞차 때문에 밟은 브레이크가 섞인 통과는 가르친 것으로 안 봄
     gas, brk = c["g_max"] >= TEACH_S and not odd, c["brk"] >= TEACH_S and not odd
     teach = gas or brk
+    kph = math.sqrt(SHAPE_LAT / c["kp"]) * 3.6 if c["kp"] > 0.0 else NONE
+    if (x.get("m_shape", 0) > 0 and c["t"] >= CURVE_MIN_S and c["flag"] in (0, 3, 4) and c["at"] is not None and c["ahead"] >= 60.0 and
+        SHAPE_KPH[0] <= kph <= SHAPE_KPH[1] and (c["flag"] >= 3 or (kph >= SHAPE_CITY_KPH and not (c["rad"] > SHAPE_TURN_RAD and c["len"] < SHAPE_TURN_M))) and not (c["blink"] and c["flag"] < 3)):
+      self._store_shape(c, kph)             # 고속도로 본선은 제한속도로 도는 길이라 안 배움. 깜빡이를 켠 통과(차로 변경·교차로)는 램프가 아니면 안 배움
     if (c["t"] >= CURVE_MIN_S and c["lat_a"] >= (TEACH_LAT if brk else CURVE_MIN_LAT) and c["lead"] <= 0.3 * c["t"] and c["flag"] is not None and c["at"] is not None and
         c["ahead"] >= 60.0 and (c["drv"] >= 0.7 * c["t"] or c["touch"] >= 0.5) and c["vk"] >= 30 * KPH):
       if c["flag"] == 1 and c["lim"] < 80:

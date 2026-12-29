@@ -514,7 +514,7 @@ def test_atc_is_directly_accessible_and_stock_settings_source_is_first(settings)
   steering = next(group for group in driving["groups"] if group["id"] == "STEER")
   lane_change = next(section for section in steering["sections"] if section["id"] == "STEER_LANECHANGE")
   assert lane_change["items"] == ["LaneChangeNeedTorque", "LaneChangeDelay", "LaneChangeBsd", "LaneLineCheck",
-                                  "K9LeadAvoidMode", "K9OvertakeAccel", "K9OvertakeFast", "K9TunnelMode", "CcncLaneTypeDetection", "K9EdgeAvoidMode", "K9TruckShift", "K9RampMemMode"]  # K9 추가 항목
+                                  "K9LeadAvoidMode", "K9OvertakeAccel", "K9OvertakeFast", "K9TunnelMode", "CcncLaneTypeDetection", "K9EdgeAvoidMode", "K9TruckShift", "K9RampMemMode", "K9CurveCenter"]  # K9 추가 항목
   assert set(general["sections"][0]["items"]) == {
     "AutoTurnControl", "AutoTurnControlRightLaneChange", "AutoTurnControlSpeedTurn", "AutoTurnControlTurnEnd",
     "AutoTurnMapChange", "K9AtcForkStartDist", "K9TurnMemMode", "K9TollMode", "K9BumpMode", "K9CamPoorMode", "K9ExitEarly", "K9ForkCancelHold", "K9ForkLateCut", "K9CitySolidCross", "K9OvertakeBusBlock", "K9SignalPrep", "K9RainMode", "K9BlinkerTest", "K9SideCam", "K9OvertakeLever", "K9ExitMemMode", "K9StopObstacleMode", "K9HighwayRampMin", "AutoTurnControlHighwaySpeed",  # K9 추가 항목
