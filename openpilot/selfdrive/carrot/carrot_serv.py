@@ -415,6 +415,7 @@ class CarrotServ:
     # K9(12-23 진욱님) 길 기억: 커브 속도·정지선·터널·톨게이트(0 끔, 1 기록만, 2 적용), 내리막 미리 감속
     self.k9RoadModes = tuple(self._get_int_param(k, 1) for k in ("K9CurveMemMode", "K9StopMemMode", "K9TunnelMode", "K9TollMode", "K9BumpMode", "K9ShapeMemMode"))
     self.k9DownhillMode = self._get_int_param("K9DownhillMode", 1)
+    self.k9LaneMemMode = self._get_int_param("K9LaneMemMode", 1)      # K9(12-30 진욱님) 분기 앞 내 차로 기억(기록만)
     self.k9StopObstacleMode = self._get_int_param("K9StopObstacleMode", 1)
     # K9: 고속도로·자동차전용도로(램프 포함) 커브 최저 속도(km/h). 0이면 끔(국도와 같은 최저 속도 사용).
     self.k9HighwayRampMin = min(100, max(0, self._get_int_param("K9HighwayRampMin", 0)))
@@ -1909,6 +1910,29 @@ class CarrotServ:
       self.k9_road_log = f"ERR:{type(e).__name__}"
       return 250, ""
 
+  def _k9_lane_memory(self, sm, CS, now):
+    """K9(12-30 진욱님) 분기 앞 내 차로 기억. 로그 글자만 돌려줌(속도·핸들·화면에는 쓰지 않음)."""
+    try:
+      if CS is None or getattr(self, "k9LaneMemMode", 0) <= 0 or not sm.alive['modelV2']:
+        return ""
+      lm = getattr(self, "_k9_lm", None)
+      if lm is None:
+        from openpilot.selfdrive.carrot.k9_lane_memory import LaneMemory
+        data = self.params.get("K9LaneMemData")
+        lm = self._k9_lm = LaneMemory(data.decode() if isinstance(data, bytes) else (data or ""))
+        self._k9_lm_t = now
+      dt, self._k9_lm_t = now - self._k9_lm_t, now
+      md = sm['modelV2']
+      off = bool(sm.alive['carrotNavi'] and sm['carrotNavi'].navigationStatus.offRoute)
+      lm.update(dt, float(CS.vEgo), float(self.vpPosPointLat), float(self.vpPosPointLon), float(self.bearing), int(self.xTurnInfo), float(self.xDistToTurn),
+                -float(md.roadEdges[0].y[0]), float(md.roadEdges[1].y[0]), float(md.roadEdgeStds[0]), float(md.roadEdgeStds[1]),
+                bool(CS.leftBlinker or CS.rightBlinker), off, float(self.nGoPosDist or 0))
+      if lm.save_due():
+        self.params.put_nonblocking("K9LaneMemData", lm.dumps())
+      return lm.log()
+    except Exception as e:
+      return f"LMERR:{type(e).__name__}"
+
   def _k9_update_grade(self, sm, now):
     """길 기울기(도, 오르막 +, 1초 평균). 값이 없으면 None."""
     try:
@@ -2651,7 +2675,7 @@ class CarrotServ:
     msg.carrotMan.activeCarrot = self.active_carrot
     msg.carrotMan.k9Tunnel = self.k9_tunnel
     msg.carrotMan.k9Highway = bool(getattr(self, "k9_on_highway", False))
-    msg.carrotMan.k9Road = "/".join(q for q in (self.k9_road_log, getattr(self, "k9_turn_lane_log", "")) if q)
+    msg.carrotMan.k9Road = "/".join(q for q in (self.k9_road_log, getattr(self, "k9_turn_lane_log", ""), self._k9_lane_memory(sm, CS, now)) if q)
     msg.carrotMan.externalRouteActive = self._external_route_connected()
     msg.carrotMan.nRoadLimitSpeed = int(self.nRoadLimitSpeed)
     msg.carrotMan.remote = remote_ip

@@ -517,10 +517,10 @@ def test_atc_is_directly_accessible_and_stock_settings_source_is_first(settings)
                                   "K9LeadAvoidMode", "K9OvertakeAccel", "K9OvertakeFast", "K9TunnelMode", "CcncLaneTypeDetection", "K9EdgeAvoidMode", "K9TruckShift", "K9RampMemMode", "K9CurveCenter"]  # K9 추가 항목
   assert set(general["sections"][0]["items"]) == {
     "AutoTurnControl", "AutoTurnControlRightLaneChange", "AutoTurnControlSpeedTurn", "AutoTurnControlTurnEnd",
-    "AutoTurnMapChange", "K9AtcForkStartDist", "K9TurnMemMode", "K9TollMode", "K9BumpMode", "K9CamPoorMode", "K9ExitEarly", "K9ForkCancelHold", "K9ForkLateCut", "K9CitySolidCross", "K9OvertakeBusBlock", "K9SignalPrep", "K9RainMode", "K9BlinkerTest", "K9SideCam", "K9OvertakeLever", "K9ExitMemMode", "K9StopObstacleMode", "K9HighwayRampMin", "AutoTurnControlHighwaySpeed",  # K9 추가 항목
+    "AutoTurnMapChange", "K9AtcForkStartDist", "K9TurnMemMode", "K9TollMode", "K9BumpMode", "K9CamPoorMode", "K9ExitEarly", "K9LaneMemMode", "K9ForkCancelHold", "K9ForkLateCut", "K9CitySolidCross", "K9OvertakeBusBlock", "K9SignalPrep", "K9RainMode", "K9BlinkerTest", "K9SideCam", "K9OvertakeLever", "K9ExitMemMode", "K9StopObstacleMode", "K9HighwayRampMin", "AutoTurnControlHighwaySpeed",  # K9 추가 항목
   }
   assert by_name["AutoTurnControlRightLaneChange"]["detail_parent"] == "AutoTurnControl"
-  assert (general["count"], stock["count"]) == (23, 9)  # K9 항목 추가
+  assert (general["count"], stock["count"]) == (24, 9)  # K9 항목 추가
   assert "UseHiPass" in tbt["items"]
   assert "UseHiPass" not in lane_change["items"]
   assert by_name["UseHiPass"]["default"] == 0
